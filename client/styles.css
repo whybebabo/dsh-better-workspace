@@ -1145,13 +1145,15 @@ html[data-platform='darwin'] [data-dts-covered] {
   background: var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, 0.06));
 }
 
+/* Portaled to <body> (its own backdrop root, like the stock submenu); position comes from the
+   component, which measures the trigger and flips the side near the window edge. It must sit
+   above the parent menu surface, whose `.dts-pop` layer is 1200. The 163px floor, full-height
+   ceiling and scrolling follow the stock submenu surface. */
 .dts-menu__flyout {
-  position: absolute;
-  top: -4px;
-  left: calc(100% + 4px);
-  z-index: 1;
-  /* At least as wide as its parent menu, like the stock submenu. */
-  min-width: 100%;
+  z-index: 1300;
+  min-width: min(163px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
 }
 
 .dts-menu__caret {

@@ -7,6 +7,7 @@
  * them), use official design tokens, and reuse the host's focus/escape conventions.
  */
 import * as React from 'react';
+import { createPortal } from 'react-dom';
 import * as primitives from '@deepseek-ai/dsh-client-ui-primitives';
 import { isComposing } from './keyboard.js';
 import { getLanguage, subscribeLanguage, t } from './i18n.js';
@@ -140,18 +141,32 @@ export function useEscape(active, onEscape) {
   }, [active, onEscape]);
 }
 
-export function useOutsidePointer(active, refs, onDismiss) {
+/**
+ * @param guarded - optional ref to a set of nodes that belong to the surface even though they
+ *   render outside it (a portaled submenu); a pointerdown inside one is not "outside".
+ */
+export function useOutsidePointer(active, refs, onDismiss, guarded = null) {
   React.useEffect(() => {
     if (!active) return undefined;
     const handler = (event) => {
       const nodes = refs.map((ref) => ref.current).filter(Boolean);
       if (nodes.some((node) => node.contains(event.target))) return;
+      for (const node of guarded?.current ?? []) {
+        if (node?.contains?.(event.target)) return;
+      }
       onDismiss();
     };
     document.addEventListener('pointerdown', handler, true);
     return () => document.removeEventListener('pointerdown', handler, true);
   }, [active, onDismiss, ...refs]);
 }
+
+/**
+ * The set a `Popover` consults before treating a pointerdown as outside itself. A submenu
+ * flyout is portaled to `<body>` (its own backdrop root, so its blur samples the page like the
+ * stock submenu), which would otherwise read as an outside click and dismiss the parent menu.
+ */
+const PopoverGuardsContext = React.createContext(null);
 
 export function IconButton({ label, onClick, children, active = false, disabled = false, className, title, tabIndex = 0 }) {
   return (
@@ -305,10 +320,11 @@ export function StateMark({ state, className }) {
  */
 export function Popover({ anchor, anchorEl, fallbackRect = null, onClose, children, align = 'left', width = 220, className, label = t('action.menu') }) {
   const ref = React.useRef(null);
+  const guards = React.useRef(new Set());
   const trigger = anchorEl ?? (typeof anchor?.nodeType === 'number' ? anchor : null);
   const triggerRef = React.useRef(trigger);
   triggerRef.current = trigger;
-  useOutsidePointer(true, [ref, triggerRef], onClose);
+  useOutsidePointer(true, [ref, triggerRef], onClose, guards);
   // Escape closes and hands focus back to the trigger, exactly like a native menu. The outside
   // -pointer path deliberately keeps focus where the user clicked instead.
   const closeByEscape = () => {
@@ -352,16 +368,18 @@ export function Popover({ anchor, anchorEl, fallbackRect = null, onClose, childr
   const top = openUp ? undefined : anchorRect.bottom + 4;
   const bottom = openUp ? viewportHeight - anchorRect.top + 4 : undefined;
   return (
-    <div
-      ref={ref}
-      className={cx('dts-pop', fixedWidth === null && 'dts-pop--auto', className)}
-      style={{ position: 'fixed', left, width: fixedWidth ?? undefined, top, bottom, maxHeight: Math.max(160, (openUp ? anchorRect.top : spaceBelow) - 12) }}
-      role="dialog"
-      aria-modal="false"
-      aria-label={label}
-    >
-      {children}
-    </div>
+    <PopoverGuardsContext.Provider value={guards}>
+      <div
+        ref={ref}
+        className={cx('dts-pop', fixedWidth === null && 'dts-pop--auto', className)}
+        style={{ position: 'fixed', left, width: fixedWidth ?? undefined, top, bottom, maxHeight: Math.max(160, (openUp ? anchorRect.top : spaceBelow) - 12) }}
+        role="dialog"
+        aria-modal="false"
+        aria-label={label}
+      >
+        {children}
+      </div>
+    </PopoverGuardsContext.Provider>
   );
 }
 
@@ -393,18 +411,25 @@ export function MenuItem({ children, onSelect, danger = false, disabled = false,
 /**
  * A menu item that opens a nested menu beside itself — the stock 「在应用中打开 ›」 entry.
  *
- * The flyout renders inside the same popover instead of a second `Popover`: the menu surface
- * establishes a containing block (its backdrop-filter) and clips overflow, so a fixed child
- * would be positioned against the wrong box. Anchoring the flyout to this item in normal flow
- * (absolute inside a relatively-positioned wrapper) keeps the two surfaces aligned no matter
- * where the popover opened.
+ * The flyout is portaled to `<body>` instead of rendering inside the parent popover: the menu
+ * surface is a backdrop root (its backdrop-filter), and a descendant's own backdrop-filter
+ * would only sample that surface — under an area the surface does not cover the blur becomes a
+ * no-op, leaving the translucent fill to show the page text through sharply. As its own
+ * top-level layer (the stock submenu is one too) the blur samples the page and the surface
+ * reads as the menu material.
  *
- * Hover opens after a short delay so sweeping the pointer down the menu does not flash every
- * submenu; closing is delayed so the pointer can cross the seam into the flyout. Focus opens
- * it too, which keeps the entries reachable with Tab.
+ * The parent `Popover` is told about this node through the guards context so a click inside the
+ * flyout is not an outside click; hover opens after a short delay, and closing is delayed so
+ * the pointer can cross the seam. Focus opens it too.
  */
 export function SubMenuItem({ children, icon, items, label, disabled = false }) {
   const [open, setOpen] = React.useState(false);
+  /** Viewport position once the flyout measured itself; null only for the first render. */
+  const [pos, setPos] = React.useState(null);
+  const wrapperRef = React.useRef(null);
+  const triggerRef = React.useRef(null);
+  const flyoutRef = React.useRef(null);
+  const guards = React.useContext(PopoverGuardsContext);
   const openTimer = React.useRef(null);
   const closeTimer = React.useRef(null);
   React.useEffect(() => () => {
@@ -419,17 +444,58 @@ export function SubMenuItem({ children, icon, items, label, disabled = false }) 
     clearTimers();
     setOpen(true);
   };
+  const closeNow = () => {
+    clearTimers();
+    setOpen(false);
+  };
   const closeSoon = () => {
     clearTimers();
     closeTimer.current = setTimeout(() => setOpen(false), 200);
   };
   const hoverOpen = () => {
-    if (disabled || open) return;
+    if (disabled) return;
     clearTimers();
-    openTimer.current = setTimeout(() => setOpen(true), 100);
+    if (!open) openTimer.current = setTimeout(() => setOpen(true), 100);
   };
+  /**
+   * Measure the opened flyout (width decides the flip, height the vertical clamp) and publish
+   * its position before paint. The trigger's box is the anchor: the flyout's top edge lines up
+   * with the item's, and the guard set keeps the parent menu from reading clicks as outside.
+   */
+  React.useLayoutEffect(() => {
+    if (!open) return undefined;
+    const node = flyoutRef.current;
+    if (!node) return undefined;
+    guards?.current.add(node);
+    const trigger = triggerRef.current?.getBoundingClientRect?.();
+    if (trigger) {
+      // Stock submenu geometry: anchored 4px beside the item, tops aligned, flipped left when
+      // the viewport edge is closer, and clamped inside the same 12px window insets.
+      const width = node.offsetWidth || 0;
+      const height = node.offsetHeight || 0;
+      const viewportWidth = window.innerWidth;
+      const viewportHeight = window.innerHeight;
+      let left = trigger.right + 4;
+      if (left + width > viewportWidth - 12) left = Math.max(12, trigger.left - width - 4);
+      let top = Math.max(12, trigger.top);
+      if (top + height > viewportHeight - 12) top = Math.max(12, viewportHeight - height - 12);
+      setPos({ left, top });
+    }
+    return () => { guards?.current.delete(node); };
+  }, [open, guards]);
+  // First paint before the layout effect has published a measured position: anchor from the
+  // trigger directly so the surface never appears at the viewport origin for a frame.
+  const anchorRect = open && !pos ? triggerRef.current?.getBoundingClientRect?.() : null;
+  const style = {
+    position: 'fixed',
+    left: pos?.left ?? (anchorRect ? anchorRect.right + 4 : 0),
+    top: pos?.top ?? (anchorRect ? Math.max(12, anchorRect.top) : 0),
+  };
+  const focusInside = (target) => Boolean(target
+    && (wrapperRef.current?.contains(target) || flyoutRef.current?.contains(target)));
   return (
     <div
+      ref={wrapperRef}
       className={cx('dts-menu__sub', open && 'is-open')}
       onMouseEnter={hoverOpen}
       onMouseLeave={closeSoon}
@@ -437,26 +503,45 @@ export function SubMenuItem({ children, icon, items, label, disabled = false }) 
         if (!disabled) openNow();
       }}
       onBlur={(event) => {
-        if (event.currentTarget.contains(event.relatedTarget)) return;
-        clearTimers();
-        setOpen(false);
+        if (focusInside(event.relatedTarget)) return;
+        closeNow();
       }}
     >
-      <MenuItem
-        icon={icon}
+      <button
+        ref={triggerRef}
+        type="button"
+        className="dts-menu__item"
         disabled={disabled}
-        hasPopup
-        expanded={open}
+        aria-haspopup="menu"
+        aria-expanded={open}
         // Always open, never toggle: a click focuses the button first, and focus already opens
         // the flyout — a toggle would see `open` and close it again on the same click.
-        onSelect={openNow}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (!disabled) openNow();
+        }}
       >
-        {children}
-      </MenuItem>
-      {open ? (
-        <div className="dts-menu__flyout dts-pop dts-pop--auto" role="group" aria-label={label}>
+        {icon ? <span className="dts-menu__icon">{icon}</span> : null}
+        <span className="dts-menu__label">{children}</span>
+        <span className="dts-menu__caret"><Icon name="chevronRight" size={12} /></span>
+      </button>
+      {open ? createPortal(
+        <div
+          ref={flyoutRef}
+          className="dts-menu__flyout dts-pop dts-pop--auto"
+          role="group"
+          aria-label={label}
+          style={style}
+          onMouseEnter={clearTimers}
+          onMouseLeave={closeSoon}
+          onBlur={(event) => {
+            if (focusInside(event.relatedTarget)) return;
+            closeNow();
+          }}
+        >
           {items}
-        </div>
+        </div>,
+        document.body,
       ) : null}
     </div>
   );

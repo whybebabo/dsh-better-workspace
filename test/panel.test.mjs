@@ -3649,6 +3649,32 @@ test('the session menu opens the session folder in the chosen app', async () => 
   assert.equal(document.querySelector('.dts-pop--menu'), null, 'picking an app closes the whole menu');
 });
 
+test('a pointerdown inside the portaled submenu does not dismiss the parent menu', async () => {
+  responseOverrides[`${API}/state`] = stateResult;
+  responseOverrides['open-in-app/apps'] = () => ({ apps: ['explorer', 'gitbash'] });
+  await mount();
+  await act(async () => {
+    find('.dts-row--session', '会话 0').querySelector('.dts-row__act')
+      .dispatchEvent(new window.Event('click', { bubbles: true }));
+  });
+  await tick();
+  await act(async () => {
+    [...document.querySelectorAll('.dts-pop--menu .dts-menu__item')]
+      .find((node) => node.textContent.trim() === '在应用中打开')
+      .dispatchEvent(new window.Event('click', { bubbles: true }));
+  });
+  await tick();
+  const item = [...document.querySelectorAll('.dts-menu__flyout .dts-menu__item')]
+    .find((node) => node.textContent.trim() === '文件资源管理器');
+  assert.ok(item, 'the flyout renders outside the parent popover (portaled to <body>)');
+  await act(async () => {
+    item.dispatchEvent(new window.Event('pointerdown', { bubbles: true }));
+  });
+  await tick();
+  assert.ok(document.querySelector('.dts-pop--menu'), 'the parent menu survives a pointerdown in the submenu');
+  assert.ok(document.querySelector('.dts-menu__flyout'), 'and the flyout stays open');
+});
+
 test('hovering the open-in-app entry opens its flyout after a moment', async () => {
   responseOverrides[`${API}/state`] = stateResult;
   await mount();
