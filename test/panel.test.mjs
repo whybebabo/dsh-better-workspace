@@ -3736,6 +3736,46 @@ test('a session menu keeps its opening anchor when the hover-only trigger loses 
   assert.equal(menu.style.top, '532px', 'it keeps the anchor captured when it opened');
 });
 
+test('a tall menu near the bottom of the window flips up instead of losing its tail', async () => {
+  responseOverrides[`${API}/state`] = stateResult;
+  await mount();
+  const row = find('.dts-row--session', '会话 0');
+  const trigger = row.querySelector('.dts-row__act');
+  const box = { left: 200, top: 500, right: 228, bottom: 528, width: 28, height: 28, x: 200, y: 500, toJSON: () => ({}) };
+  trigger.getBoundingClientRect = () => box;
+
+  // jsdom performs no layout, so report the surface metrics a real session menu has. Its
+  // natural height (~294px) fits neither the 224px below the trigger nor the 220px heuristic,
+  // and the old placement still opened it downward and clipped 移动到分组/永久删除.
+  const proto = window.HTMLElement.prototype;
+  const patch = (name, value) => {
+    const original = Object.getOwnPropertyDescriptor(proto, name);
+    Object.defineProperty(proto, name, {
+      configurable: true,
+      get() { return this.classList?.contains('dts-pop--menu') ? value : 0; },
+    });
+    return () => {
+      if (original) Object.defineProperty(proto, name, original);
+      else delete proto[name];
+    };
+  };
+  const restore = [patch('scrollHeight', 294), patch('offsetWidth', 220)];
+  try {
+    await act(async () => {
+      trigger.dispatchEvent(new window.Event('click', { bubbles: true }));
+    });
+    await tick();
+    const menu = document.querySelector('.dts-pop--menu');
+    assert.ok(menu, 'the popover opened');
+    assert.equal(menu.style.top, '', 'it opens above the trigger rather than past the window bottom');
+    assert.equal(menu.style.bottom, '272px', 'its bottom edge stays on the trigger');
+    assert.equal(menu.style.maxHeight, '294px', 'the full natural height is allowed above the trigger');
+    assert.equal(getComputedStyle(menu).overflowY, 'auto', 'and it scrolls when neither side fits');
+  } finally {
+    while (restore.length) restore.pop()();
+  }
+});
+
 test('a permanent delete re-reads the host session list and leaves a deleted open session', async () => {
   responseOverrides[`${API}/state`] = stateResult;
   const baseSessions = sessionSource.getSnapshot();

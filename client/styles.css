@@ -1012,10 +1012,12 @@ html[data-platform='darwin'] [data-dts-covered] {
   max-width: min(360px, calc(100vw - 24px));
 }
 
-/* The row/group menus never scroll (their item lists are short), and a submenu flyout has to
-   paint outside the surface, so this one surface keeps clipping off. */
+/* The submenu flyout is its own top-level layer, so nothing has to paint outside this surface:
+   a menu taller than a short window scrolls instead of dropping its tail below the window
+   edge (移动到分组/永久删除 used to disappear there). */
 .dts-pop--menu {
-  overflow: visible;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .dts-pop__head,

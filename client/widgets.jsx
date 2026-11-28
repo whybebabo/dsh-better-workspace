@@ -346,6 +346,23 @@ export function Popover({ anchor, anchorEl, fallbackRect = null, onClose, childr
     const first = node.querySelector('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
     first?.focus?.({ preventScroll: true });
   }, []);
+  /**
+   * The measured surface, published before paint so placement can use it.
+   *
+   * The sides used to be chosen from a 220px estimate, but a session menu is taller: near the
+   * bottom of a short window it still opened downward, the inline max-height cut the tail, and
+   * the surface could not scroll — 移动到分组/永久删除 were painted below the window edge.
+   */
+  const [box, setBox] = React.useState(null);
+  React.useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    // `scrollHeight` is the unclamped content: the inline max-height may already be cutting the
+    // surface. Layout-less environments (jsdom) report 0 and keep the estimate path.
+    const next = { width: node.offsetWidth, height: node.scrollHeight };
+    if (next.width === 0 && next.height === 0) return;
+    setBox((current) => (current && current.width === next.width && current.height === next.height ? current : next));
+  });
   const liveRect = anchor && typeof anchor.nodeType === 'number'
     ? anchor.getBoundingClientRect()
     : anchor;
@@ -356,23 +373,41 @@ export function Popover({ anchor, anchorEl, fallbackRect = null, onClose, childr
   const viewportWidth = typeof window === 'undefined' ? 1280 : window.innerWidth;
   const viewportHeight = typeof window === 'undefined' ? 800 : window.innerHeight;
   const fixedWidth = Number.isFinite(width) ? width : null;
+  const measuredWidth = box?.width ?? 0;
+  const anchorLeft = measuredWidth > 0 && anchorRect.left + measuredWidth > viewportWidth - 8
+    // A max-content surface near the right edge flips its right edge onto the trigger, exactly
+    // like the stock submenu, instead of running past the window.
+    ? anchorRect.right - measuredWidth
+    : anchorRect.left;
   const left = fixedWidth === null
-    // Native menus are max-content and anchor their left edge on the trigger. Keep at least
-    // the native 144px minimum on screen; the stylesheet caps the surface at 360px.
-    ? Math.max(8, Math.min(anchorRect.left, viewportWidth - 24 - 144))
+    ? measuredWidth > 0
+      ? Math.max(8, Math.min(anchorLeft, viewportWidth - 8 - measuredWidth))
+      // Unmeasured surfaces keep the native 144px minimum and 24px edge reserve on screen.
+      : Math.max(8, Math.min(anchorRect.left, viewportWidth - 24 - 144))
     : align === 'right'
       ? Math.max(8, Math.min(anchorRect.right - fixedWidth, viewportWidth - fixedWidth - 8))
       : Math.max(8, Math.min(anchorRect.left, viewportWidth - fixedWidth - 8));
   const spaceBelow = viewportHeight - anchorRect.bottom;
-  const openUp = spaceBelow < 220 && anchorRect.top > spaceBelow;
+  // Window inset 12 plus the 4px anchor gap.
+  const roomBelow = Math.max(0, spaceBelow - 16);
+  const roomAbove = Math.max(0, anchorRect.top - 16);
+  const measuredHeight = box?.height ?? 0;
+  const openUp = measuredHeight > 0
+    ? measuredHeight > roomBelow && roomAbove > roomBelow
+    : spaceBelow < 220 && anchorRect.top > spaceBelow;
   const top = openUp ? undefined : anchorRect.bottom + 4;
   const bottom = openUp ? viewportHeight - anchorRect.top + 4 : undefined;
+  // Unmeasured first renders (and jsdom) keep the old estimate. A measured surface only caps
+  // when neither side fits, and the stylesheet then scrolls the menu instead of hiding the tail.
+  const maxHeight = measuredHeight > 0
+    ? Math.min(measuredHeight, openUp ? roomAbove : roomBelow)
+    : Math.max(160, (openUp ? anchorRect.top : spaceBelow) - 12);
   return (
     <PopoverGuardsContext.Provider value={guards}>
       <div
         ref={ref}
         className={cx('dts-pop', fixedWidth === null && 'dts-pop--auto', className)}
-        style={{ position: 'fixed', left, width: fixedWidth ?? undefined, top, bottom, maxHeight: Math.max(160, (openUp ? anchorRect.top : spaceBelow) - 12) }}
+        style={{ position: 'fixed', left, width: fixedWidth ?? undefined, top, bottom, maxHeight }}
         role="dialog"
         aria-modal="false"
         aria-label={label}
