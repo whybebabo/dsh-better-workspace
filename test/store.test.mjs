@@ -778,3 +778,18 @@ test('reordering refuses more ids than the workspace has topics', async () => {
     (error) => error.code === 'bad-topic-ids',
   );
 });
+
+test('an assignments array is not mistaken for a session map', async () => {
+  const { store } = await freshStore();
+  await store.createTopic({ workspaceId: 'ws_a', name: 'Alpha', expectedRevision: 0 });
+  const doc = JSON.parse(await readFile(store.file, 'utf8'));
+  // An array parses as an object, and its indices ("0", "1") pass the session-id shape check —
+  // which used to plant `0: tp_...` assignments no session can ever match.
+  doc.workspaces.ws_a.assignments = ['tp_default', 'tp_x'];
+  await writeFile(store.file, JSON.stringify(doc), 'utf8');
+
+  const snapshot = await store.snapshot();
+  assert.deepEqual(snapshot.workspaces.ws_a.assignments, {}, 'the array is ignored, not indexed');
+  assert.equal(snapshot.readOnly, false, 'and it is not document damage');
+  assert.ok(snapshot.workspaces.ws_a.topics.some((topic) => topic.name === 'Alpha'), 'the rest of the document survives');
+});

@@ -1406,6 +1406,31 @@ test('a failed repair stays silent instead of turning into a banner', async () =
   assert.equal(findAnywhere('.dts-toast'), undefined, 'and it toasts nothing');
 });
 
+test('a repair that moved, refused and deferred reports all three in one toast', async () => {
+  // `flash` replaces the previous message, so three separate calls used to leave only the last
+  // line on screen — the moved count and the refusals vanished.
+  responseOverrides[`${API}/state`] = stateResult;
+  responseOverrides[`${API}/sessions/adopt`] = () => ({
+    ok: true,
+    result: {
+      available: true,
+      adopted: ['ses_a'],
+      moved: ['ses_a'],
+      failed: [{ sessionId: 'ses_b', error: 'directory moved' }],
+      skipped: 0,
+      deferred: 2,
+    },
+  });
+  await mount();
+  await tick();
+  const toast = findAnywhere('.dts-toast');
+  assert.ok(toast, 'the repair is announced');
+  assert.ok(toast.textContent.includes('已把 1 个会话'), `which sessions moved: ${toast.textContent}`);
+  assert.ok(toast.textContent.includes('1 个会话无法归位'), 'which were refused');
+  assert.ok(toast.textContent.includes('还有 2 个'), 'and how many wait for the next refresh');
+  assert.ok(toast.className.includes('is-bad'), 'a refusal keeps the warning tone');
+});
+
 test('a hidden panel does not ask for a repair', async () => {
   responseOverrides[`${API}/state`] = stateResult;
   // Rail mode before mount: the overlay never paints, so the once-per-load effect never runs.
@@ -1895,6 +1920,36 @@ test('a filter on the virtual default group survives reconciliation', async () =
   const chips = [...container.querySelectorAll('.dts-chip')];
   assert.ok(chips.some((chip) => chip.textContent.includes('默认分组')), 'the virtual default group remains a valid filter target');
   assert.ok(find('.dts-row--topic', '默认分组'), 'and the tree still shows that group');
+});
+
+test('a persisted custom-topic filter survives the first paint', async () => {
+  // The workspace list is a host snapshot that is ready on the first frame, while the topic
+  // document is a separate read. Reconciling on the list alone made `topicsOf()` answer with
+  // just the virtual default group, so a filter on a real group looked deleted and was cleared
+  // — and persisted that way. `tp_default` never showed it (it is virtual), so the sibling test
+  // above passed.
+  window.localStorage.setItem(
+    'dsh-better-workspace:prefs:v1',
+    JSON.stringify({ workspaceFilter: WORKSPACE, topicFilter: TOPIC, topicFilterWorkspace: WORKSPACE }),
+  );
+  let release = () => {};
+  const gate = new Promise((resolve) => { release = resolve; });
+  responseOverrides[`${API}/state`] = () => gate.then(() => stateResult());
+  await mount();
+  await tick(40);
+  const early = JSON.parse(window.localStorage.getItem('dsh-better-workspace:prefs:v1'));
+  assert.equal(early.topicFilter, TOPIC, 'the filter is not judged before the document has arrived');
+
+  release();
+  await tick(120);
+  const chips = [...container.querySelectorAll('.dts-chip')].map((chip) => chip.textContent);
+  assert.ok(chips.some((text) => text.includes('设计')), 'and it resolves to its group once the document lands');
+  assert.ok(chips.some((text) => text.includes('One')), 'with the workspace lock it was paired with');
+  const saved = JSON.parse(window.localStorage.getItem('dsh-better-workspace:prefs:v1'));
+  assert.equal(saved.topicFilter, TOPIC, 'the preference was never rewritten');
+  assert.equal(saved.topicFilterWorkspace, WORKSPACE);
+  assert.equal(container.querySelectorAll('.dts-row--group').length, 1, 'the tree stays scoped to that workspace');
+  assert.ok(find('.dts-row--topic', '设计'), 'and the filtered group renders');
 });
 
 test('a default-group filter is scoped to the workspace it was opened from', async () => {
@@ -3369,9 +3424,78 @@ test('a blocked delete offers a recheck instead of forcing a reopen', async () =
   await tick();
   const recheck = [...document.querySelectorAll('.dts-dialog .dts-btn')].find((node) => node.textContent.trim() === '重新检查');
   assert.ok(recheck, 'the ready phase offers a recheck for a hard-blocked item');
+  const ack = document.querySelector('.dts-ack input');
+  await act(async () => { ack.click(); });
+  await tick();
+  assert.equal(ack.checked, true, 'the acknowledgement can be given');
   await act(async () => recheck.dispatchEvent(new window.Event('click', { bubbles: true })));
   await tick();
   assert.equal(previews, 2, 'the preview is re-read');
+  assert.equal(
+    document.querySelector('.dts-ack input').checked,
+    false,
+    'and the old acknowledgement does not survive a fresh preview',
+  );
+});
+
+test('a session that starts running after the preview is not deleted silently', async () => {
+  // A running session is only a *soft* blocker: the host stops it and deletes it. The
+  // acknowledgement belongs to the list on screen, so a session that started a turn after that
+  // read must force a re-confirmation instead of being killed behind the summary's back.
+  responseOverrides[`${API}/state`] = stateResult;
+  let previews = 0;
+  const preview = (running) => ({
+    ok: true,
+    result: {
+      items: [{ sessionId: 'ses_1', running, blockers: [] }],
+      rootAvailable: true,
+      hardBlocked: false,
+      running: running ? 1 : 0,
+      subagents: 0,
+      bytes: 0,
+    },
+  });
+  responseOverrides[`${API}/delete/preview`] = () => {
+    previews += 1;
+    return preview(previews > 1);
+  };
+  // A valid execute answer, so a regression shows up as "it deleted" instead of a render crash.
+  responseOverrides[`${API}/delete/execute`] = () => ({
+    ok: true,
+    result: {
+      summary: { deleted: 1, skipped: 0, failed: 0, partial: 0, subagents: 0 },
+      items: [{ sessionId: 'ses_1', status: 'deleted', blockers: [], subagentsRemoved: [] }],
+    },
+  });
+  await mount();
+  const row = find('.dts-row--session', '会话 1');
+  await act(async () => {
+    row.querySelector('.dts-row__act').dispatchEvent(new window.Event('click', { bubbles: true }));
+  });
+  await tick();
+  await act(async () => {
+    [...document.querySelectorAll('.dts-pop--menu .dts-menu__item')]
+      .find((node) => node.textContent.trim() === '永久删除')
+      .dispatchEvent(new window.Event('click', { bubbles: true }));
+  });
+  await tick();
+
+  await act(async () => { document.querySelector('.dts-ack input').click(); });
+  await tick();
+  const confirm = [...document.querySelectorAll('.dts-dialog .dts-btn')].find((node) => node.textContent.trim() === '永久删除');
+  assert.ok(confirm, 'the confirm button is armed');
+  await act(async () => { confirm.dispatchEvent(new window.Event('click', { bubbles: true })); });
+  await tick(60);
+
+  assert.equal(previews, 2, 'confirming re-reads the preview');
+  assert.equal(calls.some((call) => call.url.endsWith('/delete/execute')), false, 'nothing is deleted');
+  assert.equal(document.querySelector('.dts-ack input').checked, false, 'the acknowledgement is withdrawn');
+  const summary = document.querySelector('.dts-dialog .dts-result__summary')?.textContent ?? '';
+  assert.ok(summary.includes('1'), `the fresh summary shows the running session: ${summary}`);
+  assert.ok(
+    document.querySelector('.dts-dialog .dts-error')?.textContent.includes('1 个会话开始运行'),
+    'and the reason names what changed',
+  );
 });
 
 test('delete blockers are translated instead of leaking the host Chinese copy', async () => {
@@ -4742,6 +4866,83 @@ test('a dragged session that disappears releases the fold and the promotion gate
   );
 });
 
+test('a dragged workspace that disappears releases the fold too', async () => {
+  // The release above only covered the session level. A workspace drag folds every group, so
+  // the same latch (no `dragend` on an unmounted header) left the whole list collapsed with
+  // every header click ignored — the guard has to cover all three levels.
+  responseOverrides[`${API}/state`] = stateResult;
+  const one = workspaceSource.getSnapshot().items[0];
+  const two = { workspaceId: 'ws_two', path: 'D:/work/two', title: 'Two', sessionIds: [], createdAt: 2, updatedAt: 2 };
+  workspaceSource.set({ ...workspaceSource.getSnapshot(), items: [one, two] });
+  await mount();
+  const view = () => [...container.querySelectorAll('.dts-row--group')]
+    .map((node) => `${node.querySelector('.dts-row__text').textContent}:${node.getAttribute('aria-expanded')}`);
+
+  await act(async () => {
+    const start = new window.Event('dragstart', { bubbles: true });
+    start.dataTransfer = makeDataTransfer([]);
+    container.querySelectorAll('.dts-row--group')[0].dispatchEvent(start);
+  });
+  await tick(30);
+  assert.deepEqual(view(), ['One:false', 'Two:false'], 'the workspace drag folds every group');
+
+  // Another window deletes the dragged workspace: its group unmounts, so no `dragend` arrives.
+  await act(async () => {
+    workspaceSource.set({ ...workspaceSource.getSnapshot(), items: [two] });
+  });
+  await tick(80);
+  assert.deepEqual(
+    view(),
+    ['Two:true', '未分组:true'],
+    'the fold is released as soon as the source disappears (its sessions fall back to 未分组)',
+  );
+
+  // It is re-registered (or the other window undid it): nothing may keep the list folded.
+  await act(async () => {
+    workspaceSource.set({ ...workspaceSource.getSnapshot(), items: [one, two] });
+  });
+  await tick(80);
+  assert.deepEqual(view(), ['One:true', 'Two:true'], 'and the tree is still expanded when it comes back');
+
+  const header = [...container.querySelectorAll('.dts-row--group')].find((node) => node.textContent.includes('One'));
+  await act(async () => { header.dispatchEvent(new window.Event('click', { bubbles: true })); });
+  await tick();
+  const after = [...container.querySelectorAll('.dts-row--group')].find((node) => node.textContent.includes('One'));
+  assert.equal(after.getAttribute('aria-expanded'), 'false', 'and header clicks own the state again');
+});
+
+test('a dragged topic that another window deletes releases the fold too', async () => {
+  responseOverrides[`${API}/state`] = stateResult;
+  await mount();
+  await act(async () => {
+    const start = new window.Event('dragstart', { bubbles: true });
+    start.dataTransfer = makeDataTransfer([]);
+    find('.dts-row--topic', '设计').dispatchEvent(start);
+  });
+  await tick(30);
+  assert.equal(find('.dts-row--topic', '默认分组').getAttribute('aria-expanded'), 'false', 'the topic drag folds its siblings');
+
+  // The group is deleted elsewhere; the panel learns about it on a document refresh.
+  responseOverrides[`${API}/state`] = () => {
+    const base = stateResult();
+    base.result.workspaces[WORKSPACE].topics = base.result.workspaces[WORKSPACE].topics.filter((topic) => topic.id !== TOPIC);
+    delete base.result.workspaces[WORKSPACE].assignments.ses_0;
+    return base;
+  };
+  await act(async () => {
+    document.querySelector('.dts-header__row .dts-iconbtn[aria-label="更多操作"]').dispatchEvent(new window.Event('click', { bubbles: true }));
+  });
+  await tick();
+  await act(async () => {
+    [...document.querySelectorAll('.dts-pop--menu .dts-menu__item')]
+      .find((node) => node.textContent.includes('刷新'))
+      .dispatchEvent(new window.Event('click', { bubbles: true }));
+  });
+  await tick(140);
+  assert.equal(find('.dts-row--topic', '设计'), undefined, 'the deleted group is gone');
+  assert.equal(find('.dts-row--topic', '默认分组').getAttribute('aria-expanded'), 'true', 'and the fold is released');
+});
+
 test('the composer popover closes when its seat disappears', async () => {
   responseOverrides[`${API}/state`] = stateResult;
   await mount();
@@ -5029,6 +5230,36 @@ test('the marker picker is one tab stop and the arrows move through the grid', a
   assert.equal(document.activeElement, swatches[checked + 1], 'the arrow moves focus');
   assert.equal(swatches[checked + 1].tabIndex, 0, 'and the roving stop follows it');
   assert.equal(swatches[checked].getAttribute('aria-checked'), 'true', 'arrows move, they do not select');
+});
+
+test('a marker outside the picker still owns the checked option', async () => {
+  // The sidecar only checks a glyph's shape (any icon is allowed) and the table changes between
+  // releases, so a topic can carry one the picker does not list. The radiogroup must still have
+  // a checked option: without it every radio reads unchecked and the single tab stop sits on
+  // 「no marker」, where one Space erases the icon the dialog exists to show.
+  responseOverrides[`${API}/state`] = () => {
+    const base = stateResult();
+    base.result.workspaces[WORKSPACE].topics[1].emoji = '\u{1F984}';
+    return base;
+  };
+  await mount();
+  const menu = find('.dts-row--topic', '设计').querySelector('.dts-row__actions .dts-iconbtn[aria-label="更多操作"]');
+  await act(async () => { menu.dispatchEvent(new window.Event('click', { bubbles: true })); });
+  await tick();
+  await act(async () => {
+    [...document.querySelectorAll('.dts-pop--menu .dts-menu__item')]
+      .find((node) => node.textContent.includes('重命名分组'))
+      .dispatchEvent(new window.Event('click', { bubbles: true }));
+  });
+  await tick(40);
+
+  const radios = [...document.querySelectorAll('.dts-emojis [role="radio"]')];
+  const checked = radios.filter((node) => node.getAttribute('aria-checked') === 'true');
+  assert.equal(checked.length, 1, 'exactly one option is checked');
+  assert.equal(checked[0].textContent, '\u{1F984}', 'and it is the icon the topic already carries');
+  assert.equal(checked[0].tabIndex, 0, 'the checked option holds the single tab stop');
+  assert.equal(radios.filter((node) => node.tabIndex === 0).length, 1);
+  assert.ok(checked[0].title.includes('当前图标'), 'the swatch explains why it is not in the grid');
 });
 
 test('closing a dialog opened from the row menu returns focus to the row', async () => {

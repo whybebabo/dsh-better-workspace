@@ -498,3 +498,16 @@ test('the state response does not hand out an absolute storage path', async () =
     assert.equal('storage' in state.json.result, false, 'the panel never reads it; a loopback reply should not leak the home layout');
   });
 });
+
+test('the delete routes do not hand out the absolute storage path', async () => {
+  await withHome(async (home) => {
+    const { find } = await boot({ home });
+    const preview = await call(find(`${API}/delete/preview`), fakeRequest({ body: { sessionIds: ['ses_missing'] } }));
+    assert.equal(preview.status, 200);
+    assert.equal('home' in preview.json.result, false, 'the panel only reads items/summary; the home layout stays on the host');
+
+    const executed = await call(find(`${API}/delete/execute`), fakeRequest({ body: { sessionIds: ['ses_missing'], confirm: true } }));
+    assert.equal(executed.status, 200);
+    assert.equal('home' in executed.json.result, false, 'and the execute reply carries the same shape');
+  });
+});

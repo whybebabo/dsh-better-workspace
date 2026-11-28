@@ -128,6 +128,9 @@ export function DeleteSessionsDialog({ ids, titles, schedules = null, onClose, o
   const load = React.useCallback(async () => {
     setPhase('preview');
     setError(null);
+    // A fresh preview is a fresh decision: the acknowledgement was given for the list that was
+    // on screen, and a recheck exists precisely because that list may have changed.
+    setAck(false);
     try {
       setPreview(await api.deletePreview(ids, { timeoutMs: 30_000 }));
       setPhase('ready');
@@ -168,6 +171,39 @@ export function DeleteSessionsDialog({ ids, titles, schedules = null, onClose, o
     } finally {
       setBusy(false);
     }
+  };
+
+  /**
+   * Re-read the preview, then execute.
+   *
+   * The acknowledgement belongs to the list on screen. Between that read and the execute an
+   * idle session can start a turn — and a running session is only a *soft* blocker, so the host
+   * would stop it and delete it (a turn the user never agreed to interrupt, which the summary
+   * they read said had 0 running). One extra round trip turns that into a re-confirmation
+   * instead of a silent kill; a preview that merely shrank (a session already gone, a new hard
+   * blocker) needs no new decision — the host re-checks every item at execute anyway.
+   */
+  const confirm = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const latest = await api.deletePreview(ids, { timeoutMs: 30_000 });
+      const wasRunning = new Set((preview?.items ?? []).filter((item) => item.running).map((item) => item.sessionId));
+      const started = (latest?.items ?? []).filter((item) => item.running && !wasRunning.has(item.sessionId));
+      setPreview(latest);
+      if (started.length > 0) {
+        setAck(false);
+        setError(t('delete.runningDrift', { n: started.length }));
+        return;
+      }
+    } catch (caught) {
+      setError(caught instanceof ApiError ? caught.message : String(caught));
+      return;
+    } finally {
+      setBusy(false);
+    }
+    await execute(deletable.map((item) => item.sessionId));
   };
 
   const label = (id) => titles?.[id] ?? id;
@@ -240,7 +276,7 @@ export function DeleteSessionsDialog({ ids, titles, schedules = null, onClose, o
           <Button onClick={close} disabled={busy}>
             {t('action.cancel')}
           </Button>
-          <Button variant="danger" disabled={busy || phase !== 'ready' || !ack || deletable.length === 0} onClick={() => execute(deletable.map((item) => item.sessionId))}>
+          <Button variant="danger" disabled={busy || phase !== 'ready' || !ack || deletable.length === 0} onClick={confirm}>
             {busy ? t('state.loading') : t('delete.confirmButton')}
           </Button>
         </>

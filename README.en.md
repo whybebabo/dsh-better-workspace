@@ -203,6 +203,7 @@ Everything except `/delete/*` runs item by item, reports per-item results, and c
 **Deletion removes the session records on disk and cannot be undone** (workspace files themselves are untouched). The flow is: `/delete/preview` returns per-item verdicts → you confirm in a dialog → `/delete/execute` runs.
 
 - A running session is stopped the official way (`agent.cancel({kind:'user'})`) and given up to 3 seconds to leave `running`; if it does not, nothing is deleted;
+- Confirming **re-reads the preview**: a session that only started running after you confirmed makes the dialog list the current state again and asks for a second confirmation (running is a soft blocker — the host stops the session and then deletes it, so the earlier acknowledgement cannot be reused);
 - A session with subagent children is refused — delete the parent instead (children are cascaded and counted in the preview);
 - A user fork (with `parentSession` but no `origin`) is a top-level session: it deletes on its own and is never treated as a subagent;
 - Deleting the session you are viewing switches to a fresh blank session;

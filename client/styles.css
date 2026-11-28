@@ -1041,6 +1041,11 @@ html[data-platform='darwin'] [data-dts-covered] {
   max-width: min(360px, calc(100vw - 24px));
 }
 
+/* Structural hooks without declarations of their own: `--composer`, `--create` and
+   `--workspaces` carry the surface's own fixed width (inline, from `Popover width`), and the
+   suite queries them to tell the three popovers apart. List them here so a later "this class is
+   unstyled, delete it" pass does not remove a selector the tests and the JSX rely on. */
+
 /* The submenu flyout is its own top-level layer, so nothing has to paint outside this surface:
    a menu taller than a short window scrolls instead of dropping its tail below the window
    edge (移动到分组/永久删除 used to disappear there). */

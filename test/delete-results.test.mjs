@@ -12,13 +12,13 @@ test('a delete retry keeps the earlier successes and summarizes the cumulative p
   const retry = {
     summary: { deleted: 1, skipped: 0, failed: 0, partial: 0, subagents: 2 },
     items: [item('ses_b', 'deleted', { subagentsRemoved: ['ses_child'] })],
-    home: '/tmp/home',
+    rootAvailable: true,
   };
   const merged = mergeDeleteOutcomes(first, retry);
   assert.deepEqual(merged.items.map((entry) => entry.sessionId), ['ses_a', 'ses_b']);
   assert.deepEqual(merged.items.map((entry) => entry.status), ['deleted', 'deleted']);
   assert.deepEqual(merged.summary, { deleted: 2, skipped: 0, failed: 0, partial: 0, subagents: 1 });
-  assert.equal(merged.home, '/tmp/home');
+  assert.equal(merged.rootAvailable, true, 'the retry page keeps its own top-level facts');
 });
 
 test('a retry that still fails replaces one entry instead of duplicating it', () => {

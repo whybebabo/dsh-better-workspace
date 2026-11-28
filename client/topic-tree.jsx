@@ -201,13 +201,14 @@ function GroupHeader({ group, selectMode, selectionCount, groupIds, groupHidden 
   );
 }
 
-function SectionHeader({ section, group, selectMode, selectedIds, onToggleCollapse, onToggleSection, onMenu, onFilter, onNewSession, onDropSessions, onRename, reorder, selectableIds = [], hidden = 0, highlighted = false, menuOpen = false }) {
-  // `selectableIds` is the section's visible scope (model.selectableIds — the same derivation
-  // every "select all" entry point uses). A fallback to `section.rows` here is exactly the bug:
+function SectionHeader({ section, group, selectMode, selectedIds, onToggleCollapse, onToggleSection, onMenu, onFilter, onNewSession, onDropSessions, onRename, reorder, scopeIds = [], hidden = 0, highlighted = false, menuOpen = false }) {
+  // `scopeIds` is the section's visible scope — `model.selectableIds` is the one derivation every
+  // "select all" entry point uses. (The prop cannot be called `selectableIds`: that name is the
+  // imported helper this file also needs.) A fallback to `section.rows` here is exactly the bug:
   // it meant "select all" on an over-REVEAL_LIMIT group silently grabbed rows that were never
   // rendered, and a batch delete then targeted them. An empty default keeps a mis-wired call
   // site harmless instead of dangerous.
-  const ids = selectableIds;
+  const ids = scopeIds;
   const selectedCount = ids.filter((id) => selectedIds.has(id)).length;
   const [dropState, setDropState] = React.useState('idle');
   const [editing, setEditing] = React.useState(false);
@@ -505,7 +506,7 @@ const Section = React.memo(function Section({ section, group, schedules, selectM
   // its rows directly under the workspace header — no topic row to collapse or file into.
   if (section.bare) {
     return (
-      <div className="dts-section dts-section--bare" data-dts-motion="topic" data-dts-key={sectionMotionKey(group, section)}>
+      <div className="dts-section" data-dts-motion="topic" data-dts-key={sectionMotionKey(group, section)}>
         {body}
       </div>
     );
@@ -522,7 +523,7 @@ const Section = React.memo(function Section({ section, group, schedules, selectM
         group={group}
         selectMode={selectMode}
         selectedIds={selectedIds}
-        selectableIds={scope.visible}
+        scopeIds={scope.visible}
         hidden={scope.hidden.length}
         highlighted={highlighted}
         menuOpen={menuOpen}

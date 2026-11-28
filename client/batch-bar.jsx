@@ -56,7 +56,7 @@ export function BatchBar({ count, busy, progress, hasArchived, hasUnarchived, ha
           <Icon name="archive" />
         </IconButton>
         <IconButton
-          className="dts-selectbar__action dts-selectbar__action--unarchive"
+          className="dts-selectbar__action"
           label={t('batch.unarchive')}
           title={unarchiveTitle}
           disabled={unarchiveDisabled}

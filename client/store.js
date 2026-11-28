@@ -15,6 +15,15 @@ const PREFS_KEY = 'dsh-better-workspace:prefs:v1';
  * forever: it would keep the panel hidden and never reach the retry path.
  */
 const STATE_TIMEOUT_MS = 10_000;
+/**
+ * How many times a *transient* read failure is retried after the first attempt.
+ *
+ * `/emojis` and the stock `/open-in-app/apps` catalog are read once per page; a host that keeps
+ * failing must not be hammered, but one 500 must not downgrade the picker either. Two retries =
+ * three tries, which is what the 0.1.10 notes described (the notes said "retried 3 times", the
+ * code only did two).
+ */
+const MAX_TRANSIENT_RETRIES = 2;
 const DEFAULT_PREFS = {
   workspaceFilter: null,
   topicFilter: null,
@@ -178,7 +187,7 @@ export function createPanelStore(options = {}) {
       })
       .catch((error) => {
         const permanent = error instanceof ApiError && (error.status === 404 || error.code === 'bad-response');
-        if (!permanent && !disposed && emojiFailures < 2) {
+        if (!permanent && !disposed && emojiFailures < MAX_TRANSIENT_RETRIES) {
           emojiFailures += 1;
           emojiAttempted = false;
         }
@@ -223,7 +232,7 @@ export function createPanelStore(options = {}) {
       })
       .catch((error) => {
         const permanent = error instanceof ApiError && (error.status === 404 || error.code === 'bad-response');
-        if (!permanent && !disposed && appsFailures < 2) {
+        if (!permanent && !disposed && appsFailures < MAX_TRANSIENT_RETRIES) {
           appsFailures += 1;
           appsAttempted = false;
         }

@@ -202,17 +202,14 @@ export function readNativeWorkspaceExpansion(regionEl) {
 // region already carries the sidebar's side padding, so its box is the exact horizontal seat
 // the stock browser occupied. Vertically the cover fills the scroll viewport below that seat;
 // `visibleRect` explains why the content-sized section box cannot cap it.
-function measure(layer, frame, sidebarCol, region) {
+function measure(layer, frame, region) {
   const layerRect = layer.getBoundingClientRect();
-  const colRect = sidebarCol.getBoundingClientRect();
-  const rawRect = region.getBoundingClientRect();
   const rect = visibleRect(layer, frame, region);
   return {
     left: Math.round(rect.left - layerRect.left),
     top: Math.round(rect.top - layerRect.top),
     width: Math.round(rect.width),
     height: Math.round(rect.height),
-    regionTop: Math.round(rawRect.top - colRect.top),
   };
 }
 
@@ -261,7 +258,7 @@ export function observeWorkspaceRegion(onChange) {
       return { visible: false, rect: null, reason: 'no-region', regionEl: null, treeEl: null, sidebarCol, frameEl: frame, layerEl: layer };
     }
     const { region, tree } = found;
-    const rect = measure(layer, frame, sidebarCol, region);
+    const rect = measure(layer, frame, region);
     // The cover now extends to the scroll viewport, so its height is no longer the native
     // section's height. Keep the original sliver guard on the section itself: a 30px stub is
     // not a usable workspace seat even when the viewport below it is tall.

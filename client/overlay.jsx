@@ -317,14 +317,18 @@ export function OverlayPanel({ actions, schedules }) {
       // `refresh()` returns a Promise; `then` also turns a synchronous throw into a rejection
       // this chain can swallow.
       void Promise.resolve().then(() => actions.refreshSessions()).catch(() => { /* optional */ });
-      flash(t('session.adopted', { n: moved.length }));
     }
     const failed = Array.isArray(result.failed) ? result.failed : [];
-    if (failed.length > 0) flash(t('session.adoptRefused', { n: failed.length }), 'bad');
     // The host caps one repair pass at 200 registry writes; say so instead of leaving the rest
     // silently in 未分组 until the next refresh.
     const deferred = Number(result.deferred) || 0;
-    if (deferred > 0) flash(t('session.adoptDeferred', { n: deferred }));
+    // One toast, not three: `flash` replaces the previous message, so reporting "moved",
+    // "refused" and "deferred" as separate calls left only the last line on screen.
+    const parts = [];
+    if (moved.length > 0) parts.push(t('session.adopted', { n: moved.length }));
+    if (failed.length > 0) parts.push(t('session.adoptRefused', { n: failed.length }));
+    if (deferred > 0) parts.push(t('session.adoptDeferred', { n: deferred }));
+    if (parts.length > 0) flash(parts.join(' · '), failed.length > 0 ? 'bad' : 'info');
   }, [actions]);
   React.useEffect(() => {
     if (!onScreen) return undefined;
@@ -594,9 +598,12 @@ export function OverlayPanel({ actions, schedules }) {
   }, [hint, onScreen, tree]);
 
   // A filter pointing at a closed workspace or a deleted topic must not strand the panel —
-  // but only once the workspace list has actually arrived, or the first empty snapshot would
-  // wipe the persisted filter on every load.
+  // but only once *both* inputs have arrived. The workspace list is a host snapshot that is
+  // ready on the first paint, while the sidecar document is a separate HTTP read; reconciling
+  // on the list alone let `topicsOf()` answer with just the virtual default group, so every
+  // filter on a custom group looked deleted and was cleared — and persisted that way.
   React.useEffect(() => {
+    if (!state.ready) return;
     const workspacePhase = workspaceSnapshot?.phase ?? null;
     if (options.length === 0 && workspacePhase !== 'ready') return;
     // Only groups that still belong to a live workspace keep a filter alive; a deleted
@@ -614,7 +621,7 @@ export function OverlayPanel({ actions, schedules }) {
         ? live.get(workspaceId)?.has(topicId) === true
         : [...live.values()].some((ids) => ids.has(topicId))),
     });
-  }, [options, state.workspaces, store, workspaceSnapshot?.phase]);
+  }, [options, state.ready, state.workspaces, store, workspaceSnapshot?.phase]);
 
   /**
    * Files a freshly forked child into the group its source was showing in.
@@ -819,9 +826,18 @@ export function OverlayPanel({ actions, schedules }) {
       ? (store.topicsOf(filteredWorkspace.workspaceId) ?? []).find((entry) => entry.id === prefs.topicFilter) ?? null
       : null;
     for (const id of blanks) {
+      if (!filteredTopic) {
+        // No target. While the sidecar document is still loading, "that group is gone" is not
+        // an answer: `topicsOf` knows only the virtual default group until `/state` lands, and
+        // marking the blank seen here dropped it for the rest of the page. It stays fresh —
+        // exactly like an id that no workspace accounts for yet (see below).
+        if (prefs.topicFilter && !state.ready) continue;
+        auto.seen.add(id);
+        continue;
+      }
       // The virtual default group is where unfiled sessions already live; filing into it
       // would only materialize the sidecar document for no visible change.
-      if (!filteredTopic || filteredTopic.system) {
+      if (filteredTopic.system) {
         auto.seen.add(id);
         continue;
       }
@@ -849,7 +865,7 @@ export function OverlayPanel({ actions, schedules }) {
     // Without this dependency array the whole scan ran on every render — each hover, toast and
     // keystroke. `pendingRef` is a ref, so the arm itself is replayed through the ref check
     // below when the list next publishes.
-  }, [list, options, store, state.workspaces, pendingEpoch]);
+  }, [list, options, store, state.ready, state.workspaces, pendingEpoch]);
 
   /**
    * Lands a just-created topic in view.
@@ -1109,18 +1125,30 @@ export function OverlayPanel({ actions, schedules }) {
   /**
    * A drag normally ends through the source row's `dragend`. If that row disappears while the
    * pointer is still down — another window deleted or archived the session, a filter excluded
-   * it — the browser never dispatches `dragend` on a removed element. Without this, `dragging`
-   * stays set: every other group of the workspace keeps the focus fold (and ignores header
-   * clicks), and the promotion gate stays paused so the session order stops updating.
+   * it, a workspace or topic was closed — the browser never dispatches `dragend` on a removed
+   * element (the event stays on the detached node, so the document-level backstop below does
+   * not see it either). Without this, `dragging` stays set: the tree keeps the focus fold (and
+   * ignores header clicks), and the promotion gate stays paused so the session order stops
+   * updating.
+   *
+   * All three levels are checked, not just the session one: a workspace/topic drag folds its
+   * whole level too, so the same latch leaves the entire list collapsed.
    */
   React.useEffect(() => {
-    if (!dragging || dragging.level !== 'session') return undefined;
-    // The source row disappears in two ways: another window deletes the session (`byId` loses it),
-    // or an archive/filter drops it from the rendered tree while `byId` keeps it. Checking only
-    // `byId` left the focus fold and the promotion gate latched for the rest of the page whenever
-    // the row was merely filtered out.
-    const present = Boolean(list.byId?.[dragging.id])
-      && tree.groups.some((group) => group.sections.some((section) => section.rows.some((row) => row.id === dragging.id)));
+    if (!dragging) return undefined;
+    const workspaces = tree.groups ?? [];
+    const present = dragging.level === 'session'
+      // The source row disappears in two ways: another window deletes the session (`byId` loses
+      // it), or an archive/filter drops it from the rendered tree while `byId` keeps it.
+      ? Boolean(list.byId?.[dragging.id])
+        && workspaces.some((group) => group.sections.some((section) => section.rows.some((row) => row.id === dragging.id)))
+      : dragging.level === 'workspace'
+        // A folded group still renders its header, so "present" is the group itself.
+        ? workspaces.some((group) => group.workspaceId === dragging.id)
+        // A dragged topic keeps its own header (that is the reorder area); only a deleted
+        // topic — or a workspace that took its tree down with it — removes the section.
+        : workspaces.some((group) => group.workspaceId === dragging.workspaceId
+          && group.sections.some((section) => section.kind === 'topic' && section.id === dragging.id));
     if (present) return undefined;
     endDrag();
     setDropHint(null);
@@ -1547,6 +1575,17 @@ export function OverlayPanel({ actions, schedules }) {
     const drag = currentDrag();
     const dropped = readDragPayload(event.dataTransfer);
     const position = positionOf(event);
+    // A drop that ranks rows is the user's explicit order, and it is computed against the list
+    // they aimed at. A promotion queued during the drag must therefore be dropped *before*
+    // `finishDrag` releases the gate: releasing flushes it into `prefs.sessionOrder`, and the
+    // write below — built from this render's `prefs` — would then put the pre-flush value back
+    // for every other workspace.
+    const ranksRows = Boolean(drag
+      && drag.kind !== 'reorder'
+      && dropped.length === 1
+      && drag.workspaceId === row.workspaceId
+      && drag.fromTopicId === row.topicId);
+    if (ranksRows) discardPendingPromotion();
     finishDrag();
     if (!drag || drag.kind === 'reorder' || dropped.length === 0) {
       return;
@@ -1571,14 +1610,13 @@ export function OverlayPanel({ actions, schedules }) {
     // The reorder baseline must be the workspace's *whole* session set (not just the rows the
     // current search/filter shows) **and** in the order those rows are displayed: the manual
     // list is a permutation of the displayed order, so moving within the host order put the row
-    // somewhere else as soon as a manual order already existed.
+    // somewhere else as soon as a manual order already existed. The queued promotion was
+    // discarded before `finishDrag` released the gate, so `prefs` here is still what was on
+    // screen.
     const ids = orderByManual(
       allSessionIdsInWorkspace(row.workspaceId),
       prefs.sessionOrder?.[row.workspaceId] ?? [],
     );
-    // A dropped order is the user's explicit ranking: a promotion queued before the drag must
-    // not flush afterwards and overwrite it (its session will be promoted on its next tick).
-    discardPendingPromotion();
     setPrefs({ sessionOrder: { ...(prefs.sessionOrder ?? {}), [row.workspaceId]: moveWithin(ids, dropped[0], row.id, position) } });
   };
 
@@ -2604,14 +2642,14 @@ export function OverlayPanel({ actions, schedules }) {
             could be recovered, otherwise the reason a recovered read is still writable. The raw
             server text stays in `title` for support; the visible line is localized by code. */}
         {state.readOnly || state.warning ? (
-          <div className="dts-banner dts-banner--warn" title={state.warning ?? undefined}>
+          <div className="dts-banner" title={state.warning ?? undefined}>
             {state.warningCode
               ? t(`warning.${state.warningCode}`)
               : state.readOnly ? t('state.readonly') : state.warning}
           </div>
         ) : null}
         {state.error ? (
-          <div className="dts-banner dts-banner--warn">
+          <div className="dts-banner">
             {/* Every failure gets a visible line: a write rejected as read-only, a 5xx, an
                 unparsable response. Before this, only `conflict` rendered and the rest were
                 invisible — the user just saw "nothing happened". */}

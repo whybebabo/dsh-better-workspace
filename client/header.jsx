@@ -9,7 +9,7 @@ import { t } from './i18n.js';
 
 function Chip({ children, onClear, emoji }) {
   return (
-    <span className={cx('dts-chip', Boolean(emoji) && 'dts-chip--marked')}>
+    <span className="dts-chip">
       {emoji ? <span className="dts-emoji" aria-hidden="true">{emoji}</span> : null}
       <span className="dts-chip__text">{children}</span>
       <button type="button" className="dts-chip__clear" aria-label={t('chip.clear')} onClick={onClear}>

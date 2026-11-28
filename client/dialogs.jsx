@@ -60,7 +60,18 @@ export function EmojiPicker({ emojis, value, onChange, name }) {
   // Arrows move focus only; activation stays on the focused button so a keyboard user can look
   // before choosing.
   const nodes = React.useRef([]);
-  const options = React.useMemo(() => ['', ...emojis], [emojis]);
+  const known = React.useMemo(() => new Set(Array.isArray(emojis) ? emojis : []), [emojis]);
+  /**
+   * A topic may carry a glyph that is not in the picker: the sidecar only checks the shape (any
+   * glyph is allowed), and the table itself changes between releases. Keeping that glyph as the
+   * first option is what gives the radiogroup a checked item — without it every radio reads
+   * unchecked and the single tab stop lands on 「no marker」, where one Space erases the icon the
+   * dialog exists to show.
+   */
+  const options = React.useMemo(
+    () => (value !== '' && !known.has(value) ? [value, '', ...known] : ['', ...known]),
+    [value, known],
+  );
   const checkedIndex = Math.max(0, options.indexOf(value));
   // Roving index follows the value until the user arrows away from it.
   const [activeIndex, setActiveIndex] = React.useState(checkedIndex);
@@ -98,7 +109,7 @@ export function EmojiPicker({ emojis, value, onChange, name }) {
           aria-checked={value === glyph}
           tabIndex={activeIndex === index ? 0 : -1}
           className={cx('dts-emojis__item', value === glyph && 'is-active')}
-          title={glyph === '' ? t('topic.noIcon') : undefined}
+          title={glyph === '' ? t('topic.noIcon') : known.has(glyph) ? undefined : t('topic.currentIcon')}
           onClick={() => { setActiveIndex(index); onChange(glyph); }}
         >
           {glyph === '' ? <span className="dts-dash" aria-hidden="true">-</span> : glyph}
