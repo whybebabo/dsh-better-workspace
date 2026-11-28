@@ -742,8 +742,19 @@ export function buildTree({ items, list, statuses, archivedIds, pinnedIds, topic
     // list, so each bucket gets the same treatment without pinned rows leaving their topic.
     sortRows(rows);
 
-    const live = rows.filter((row) => !row.archived);
-    const archivedRows = rows.filter((row) => row.archived);
+    // One pass instead of one `live.filter()` per topic: a workspace with 10 groups and 5000
+    // rows used to walk the whole row list ten times on every build.
+    const liveByTopic = new Map();
+    const archivedRows = [];
+    for (const row of rows) {
+      if (row.archived) {
+        archivedRows.push(row);
+        continue;
+      }
+      const bucket = liveByTopic.get(row.topicId);
+      if (bucket) bucket.push(row);
+      else liveByTopic.set(row.topicId, [row]);
+    }
 
     const sections = [];
     // Search opens every bucket, so the effective `collapsed` is folded into the objects below
@@ -751,7 +762,7 @@ export function buildTree({ items, list, statuses, archivedIds, pinnedIds, topic
     // are cached and shared with the previous build, so mutating one in place would poison the
     // next tick.
     for (const topic of topics) {
-      const topicRows = live.filter((row) => row.topicId === topic.id);
+      const topicRows = liveByTopic.get(topic.id) ?? [];
       if (topicRows.length === 0 && search) continue;
       const status = aggregateStatus(topicRows);
       const key = `${workspace.workspaceId}:${topic.id}`;
@@ -789,7 +800,7 @@ export function buildTree({ items, list, statuses, archivedIds, pinnedIds, topic
       sections,
       status: workspaceStatus.state,
       statusKind: workspaceStatus.kind,
-      liveCount: live.length,
+      liveCount: rows.length - archivedRows.length,
       archivedCount: archivedRows.length,
       topicCount: topics.length,
       collapsed: search ? false : collapsedWorkspaces.has(workspace.workspaceId),
@@ -1086,22 +1097,42 @@ export function locateSessionPlan({ tree, items, list, statuses, archivedIds, pi
   };
 }
 
+/** The workspace records the rail, composer chip and filter reconciler read, without counts. */
+export function buildWorkspaceList({ items }) {
+  return normalizeWorkspaces(items);
+}
+
 /**
- * Workspace option list for the header dropdown, with per-workspace session counts.
+ * Adds the per-workspace session counts the header renders.
  *
  * The count is the same set the tree renders (`workspaceSessionIds`): the workspace's account
  * plus cwd-matched stragglers. Counting only `workspace.sessionIds` made the dropdown say
  * "0 sessions" for a workspace whose reopened history the host had not accounted yet, while the
  * tree showed those rows right below it.
+ *
+ * Split from `buildWorkspaceList` because the list is needed while the panel is collapsed, but
+ * the counts are only painted by the tree's header. Recomputing `workspaceSessionIds` for every
+ * list publish rebuilt a `byId` path index and walked every workspace's sessions to feed a
+ * component that was not mounted.
  */
-export function buildWorkspaceOptions({ items, list, archivedIds }) {
+export function withWorkspaceCounts({ workspaces, list, archivedIds }) {
   const archived = toSet(archivedIds);
   const byId = list?.byId ?? {};
   const current = mainSessionId(list);
   const pathIndex = buildPathIndex(byId);
-  return normalizeWorkspaces(items).map((workspace) => {
+  return workspaces.map((workspace) => {
     const ids = workspaceSessionIds({ workspace, byId, pathIndex });
-    const known = ids.filter((id) => byId[id] && byId[id].origin !== 'subagent' && !(byId[id].blank && id !== current) && !archived.has(id));
-    return { ...workspace, visibleCount: known.length, archivedCount: ids.filter((id) => archived.has(id)).length };
+    let visibleCount = 0;
+    let archivedCount = 0;
+    for (const id of ids) {
+      const session = byId[id];
+      if (archived.has(id)) archivedCount += 1;
+      else if (session && session.origin !== 'subagent' && !(session.blank && id !== current)) visibleCount += 1;
+    }
+    return { ...workspace, visibleCount, archivedCount };
   });
+}
+
+export function buildWorkspaceOptions({ items, list, archivedIds }) {
+  return withWorkspaceCounts({ workspaces: buildWorkspaceList({ items }), list, archivedIds });
 }

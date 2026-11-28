@@ -150,11 +150,7 @@ export function createPanelStore(options = {}) {
 
   const getState = () => state;
 
-  /**
-   * The picker glyphs. `/state` used to carry all 1915 of them (~11KB) and is re-read after
-   * every write, so the panel re-downloaded a constant table on each keystroke-sized change.
-   * One request per page, coalesced while it is in flight.
-   */
+  /** Static glyphs are fetched once per page instead of riding on revisioned state reads. */
   /**
    * The glyph table is fetched once per page, but a failure is not necessarily permanent: a
    * missing route (404 / an SPA fallback) stays one-shot, while a network error, timeout or 5xx
@@ -277,6 +273,25 @@ export function createPanelStore(options = {}) {
     retryTimer = null;
   }
 
+  function applySnapshot(result, extra = {}) {
+    patch({
+      ready: true,
+      loading: false,
+      reachable: true,
+      hostEnabled: true,
+      error: null,
+      readOnly: Boolean(result.readOnly),
+      warning: result.warning ?? null,
+      warningCode: result.warningCode ?? null,
+      deleteAvailable: Boolean(result.deleteAvailable),
+      revision: result.revision,
+      workspaces: result.workspaces ?? {},
+      ...extra,
+    });
+    cancelRetry();
+    retryAttempt = 0;
+  }
+
   function scheduleRetry(startedIn = generation) {
     if (disposed || startedIn !== generation || retryTimer !== null || retryAttempt >= RETRY_DELAYS.length) return;
     const delay = RETRY_DELAYS[retryAttempt];
@@ -331,21 +346,7 @@ export function createPanelStore(options = {}) {
         });
         return false;
       }
-      patch({
-        ready: true,
-        loading: false,
-        reachable: true,
-        hostEnabled: true,
-        error: null,
-        readOnly: Boolean(result.readOnly),
-        warning: result.warning ?? null,
-        warningCode: result.warningCode ?? null,
-        deleteAvailable: Boolean(result.deleteAvailable),
-        revision: result.revision,
-        workspaces: result.workspaces ?? {},
-      });
-      cancelRetry();
-      retryAttempt = 0;
+      applySnapshot(result);
       return true;
     } catch (error) {
       if (seq !== loadSeq || disposed || startedIn !== generation) return false;
@@ -425,12 +426,6 @@ export function createPanelStore(options = {}) {
   }
 
   /**
-   * Applies a host mutation result, then reloads so derived counts match the document.
-   * A failure also refreshes the document: `readOnly` / `warning` are only otherwise written
-   * on a successful load, so a store that turned read-only mid-session would keep offering
-   * edits and never show the banner.
-   */
-  /**
    * Service errors the panel can phrase itself. Everything else falls back to the host text —
    * the alternative was printing raw Chinese store messages in an English UI.
    */
@@ -456,6 +451,24 @@ export function createPanelStore(options = {}) {
         // the outcome is unknown. Re-read before the queue advances; if the write did land, the
         // next queued mutation must carry its revision instead of being rejected as a conflict.
         const outcome = await invoker(state.revision, { timeoutMs: requestTimeoutMs });
+        const snapshot = outcome?.snapshot;
+        const hasSnapshot = snapshot?.enabled === true
+          && Number.isInteger(snapshot.revision)
+          && snapshot.revision >= 0
+          && snapshot.workspaces !== null
+          && typeof snapshot.workspaces === 'object'
+          && !Array.isArray(snapshot.workspaces);
+        if (hasSnapshot) {
+          // Invalidate reads that started before the write; a late response must not roll it back.
+          loadSeq += 1;
+          if (snapshot.revision >= state.revision) {
+            applySnapshot(snapshot, { busy: null });
+            return outcome;
+          }
+          patch({ busy: null });
+          await load();
+          return outcome;
+        }
         patch({ busy: null, revision: outcome.revision });
         await load();
         return outcome;

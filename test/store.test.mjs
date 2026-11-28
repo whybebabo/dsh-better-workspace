@@ -481,6 +481,9 @@ test('a corrupt primary document falls back to the backup and stays writable', a
   // the later "entirely unreadable" test pins down.
   const repaired = await store.createTopic({ workspaceId: 'ws_a', name: 'C', expectedRevision: 1 });
   assert.ok(repaired.warning, 'the recovery is surfaced to the caller');
+  assert.equal(repaired.snapshot.warningCode, 'recovered-backup', 'the committed snapshot carries the same warning');
+  assert.match(repaired.snapshot.warning, /损坏/);
+  assert.equal(repaired.snapshot.revision, repaired.revision);
 });
 
 test('a recovery write never overwrites the backup with the corrupt primary', async () => {

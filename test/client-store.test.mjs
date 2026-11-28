@@ -157,6 +157,147 @@ test('a write timeout re-reads the revision before the next queued write', async
   store.dispose();
 });
 
+test('a successful write applies its snapshot without a read and invalidates an older in-flight read', async () => {
+  const initial = {
+    enabled: true,
+    deleteAvailable: true,
+    revision: 1,
+    updatedAt: 1,
+    readOnly: false,
+    warning: null,
+    warningCode: null,
+    workspaces: {},
+  };
+  const committed = {
+    ...initial,
+    revision: 2,
+    updatedAt: 2,
+    workspaces: {
+      ws_a: {
+        topics: [{ id: 'tp_default', name: 'Default', emoji: '', order: 0, createdAt: 0, system: true }],
+        assignments: { ses_a: 'tp_default' },
+      },
+    },
+  };
+  let stateReads = 0;
+  let resolveStale;
+  global.fetch = async (url, options = {}) => {
+    if (String(url).includes('/emojis')) {
+      return { ok: true, status: 200, json: async () => ({ ok: true, result: { emojis: [] } }) };
+    }
+    if (String(url).includes('open-in-app/apps')) {
+      return { ok: true, status: 200, json: async () => ({ apps: [] }) };
+    }
+    if ((options.method ?? 'GET') === 'GET') {
+      stateReads += 1;
+      if (stateReads === 2) {
+        return new Promise((resolve) => {
+          resolveStale = () => resolve({ ok: true, status: 200, json: async () => ({ ok: true, result: initial }) });
+        });
+      }
+      const result = stateReads === 1 ? initial : committed;
+      return { ok: true, status: 200, json: async () => ({ ok: true, result }) };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, result: { revision: 2, result: { changed: 1 }, snapshot: committed } }),
+    };
+  };
+  const { createPanelStore } = await import('../client/store.js');
+  const store = createPanelStore();
+  store.subscribe(() => {});
+  await store.load();
+  const staleLoad = store.load();
+  await store.assign({ workspaceId: 'ws_a', sessionIds: ['ses_a'], topicId: 'tp_default' });
+  assert.equal(stateReads, 2, 'the write does not add a third state request');
+  assert.equal(store.getState().revision, 2);
+  assert.deepEqual(store.getState().workspaces, committed.workspaces);
+
+  resolveStale();
+  assert.equal(await staleLoad, false, 'the pre-write read is ignored');
+  assert.equal(store.getState().revision, 2);
+  assert.deepEqual(store.getState().workspaces, committed.workspaces);
+  store.dispose();
+});
+
+test('a successful write without a snapshot keeps the legacy state re-read', async () => {
+  const initial = { enabled: true, deleteAvailable: true, revision: 1, workspaces: {} };
+  const committed = {
+    ...initial,
+    revision: 2,
+    workspaces: { ws_a: { topics: [], assignments: { ses_a: 'tp_default' } } },
+  };
+  let hostState = initial;
+  let stateReads = 0;
+  global.fetch = async (url, options = {}) => {
+    if (String(url).includes('/emojis')) {
+      return { ok: true, status: 200, json: async () => ({ ok: true, result: { emojis: [] } }) };
+    }
+    if (String(url).includes('open-in-app/apps')) {
+      return { ok: true, status: 200, json: async () => ({ apps: [] }) };
+    }
+    if ((options.method ?? 'GET') === 'GET') {
+      stateReads += 1;
+      return { ok: true, status: 200, json: async () => ({ ok: true, result: hostState }) };
+    }
+    hostState = committed;
+    return { ok: true, status: 200, json: async () => ({ ok: true, result: { revision: 2, result: { changed: 1 } } }) };
+  };
+  const { createPanelStore } = await import('../client/store.js');
+  const store = createPanelStore();
+  store.subscribe(() => {});
+  await store.load();
+  await store.assign({ workspaceId: 'ws_a', sessionIds: ['ses_a'], topicId: 'tp_default' });
+  assert.equal(stateReads, 2, 'an older host still answers the post-write GET');
+  assert.equal(store.getState().revision, 2);
+  assert.deepEqual(store.getState().workspaces, committed.workspaces);
+  store.dispose();
+});
+
+test('a revision conflict still re-reads the other window\'s snapshot', async () => {
+  const initial = { enabled: true, deleteAvailable: true, revision: 1, workspaces: {} };
+  const committed = {
+    ...initial,
+    revision: 2,
+    workspaces: { ws_a: { topics: [], assignments: { ses_other: 'tp_default' } } },
+  };
+  let hostState = initial;
+  let stateReads = 0;
+  global.fetch = async (url, options = {}) => {
+    if (String(url).includes('/emojis')) {
+      return { ok: true, status: 200, json: async () => ({ ok: true, result: { emojis: [] } }) };
+    }
+    if (String(url).includes('open-in-app/apps')) {
+      return { ok: true, status: 200, json: async () => ({ apps: [] }) };
+    }
+    if ((options.method ?? 'GET') === 'GET') {
+      stateReads += 1;
+      return { ok: true, status: 200, json: async () => ({ ok: true, result: hostState }) };
+    }
+    hostState = committed;
+    return {
+      ok: false,
+      status: 409,
+      json: async () => ({ ok: false, code: 'revision-conflict', currentRevision: 2, error: 'conflict' }),
+    };
+  };
+  const { createPanelStore } = await import('../client/store.js');
+  const store = createPanelStore();
+  store.subscribe(() => {});
+  await store.load();
+  await assert.rejects(
+    store.assign({ workspaceId: 'ws_a', sessionIds: ['ses_a'], topicId: 'tp_default' }),
+    (error) => error?.code === 'revision-conflict' && error?.reloadHint === true,
+  );
+  assert.equal(stateReads, 2);
+  assert.equal(store.getState().revision, 2);
+  assert.deepEqual(store.getState().workspaces, committed.workspaces);
+  assert.equal(store.getState().error, 'conflict');
+  assert.equal(store.getState().busy, null);
+  store.dispose();
+});
+
 test('a store error code is localized before it reaches the UI', async () => {
   global.fetch = async () => ({
     ok: false,

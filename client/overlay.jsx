@@ -10,7 +10,7 @@ import * as React from 'react';
 import { createPortal } from 'react-dom';
 import { observeComposerSlot, resolveComposerWorkspace } from './composer.js';
 import { observeWorkspaceRegion, readNativeWorkspaceExpansion, setRegionCovered, setRegionInert, watchRegionModals } from './geometry.js';
-import { buildTree, buildWorkspaceOptions, DEFAULT_TOPIC_ID, locateSessionPlan, mainSessionId, moveWithin, orderByManual, pendingStatusLabel, promoteSessionOrder, pruneSelectionForSection, samePath, selectableIds, topicLabel, topicOfSession, ungroupedSessionIds, UNGROUPED_WORKSPACE_ID, workspaceSessionIds } from './model.js';
+import { buildTree, buildWorkspaceList, withWorkspaceCounts, DEFAULT_TOPIC_ID, locateSessionPlan, mainSessionId, moveWithin, orderByManual, pendingStatusLabel, promoteSessionOrder, pruneSelectionForSection, samePath, selectableIds, topicLabel, topicOfSession, ungroupedSessionIds, UNGROUPED_WORKSPACE_ID, workspaceSessionIds } from './model.js';
 import { createPanelStore } from './store.js';
 import { beginReorder, currentDrag, endDrag, readDragPayload, reorderVerdict, sessionReorderVerdict, writeReorderPayload } from './dnd.js';
 import { runSessionAction, mergeOutcomes, BATCH_LIMIT } from './batch.js';
@@ -529,7 +529,6 @@ export function OverlayPanel({ actions, schedules }) {
   const archivedIds = workspaceSnapshot?.archivedSessionIds ?? [];
   const pinnedIds = workspaceSnapshot?.pinnedSessionIds ?? [];
 
-  const options = React.useMemo(() => buildWorkspaceOptions({ items, list, archivedIds }), [items, list, archivedIds]);
   /**
    * `buildTree` is only useful when the visible branch will actually render it. In rail mode
    * the panel returns `null` below, but the composer chip keeps the session subscription alive;
@@ -537,6 +536,18 @@ export function OverlayPanel({ actions, schedules }) {
    * for 1500 sessions, more once empty workspaces are present) to throw the result away.
    */
   const treeEnabled = onScreen && state.ready && state.reachable;
+
+  /**
+   * The workspace list is the rail's, the composer chip's and the filter reconciler's input, so
+   * it stays current while collapsed. Its per-workspace counts belong to the header alone: they
+   * cost a path index plus a walk over every workspace's sessions, and a hidden panel rendered
+   * no header to read them.
+   */
+  const workspaceList = React.useMemo(() => buildWorkspaceList({ items }), [items]);
+  const options = React.useMemo(
+    () => (treeEnabled ? withWorkspaceCounts({ workspaces: workspaceList, list, archivedIds }) : workspaceList),
+    [treeEnabled, workspaceList, list, archivedIds],
+  );
   const tree = React.useMemo(
     () =>
       treeEnabled

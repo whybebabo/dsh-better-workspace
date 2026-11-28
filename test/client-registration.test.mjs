@@ -54,12 +54,18 @@ test('the bundle registers once (a second registration aborts the boot)', () => 
 });
 
 test('the stylesheet is tagged with the same id the loader files it under', () => {
-  // The loader inventories every <style data-plugin="<id>"> a factory injects, keyed by the
-  // same id, so a second hand-maintained literal for the style tag would drift the same way.
-  const escaped = pkg.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Minification may rename both constants, so verify their use rather than their source names.
+  const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const declaration = (value) => {
+    const match = source.match(new RegExp(`\\b([A-Za-z_$][\\w$]*)\\s*=\\s*"${escape(value)}"`));
+    assert.ok(match, `the bundle must carry the "${value}" constant`);
+    return match[1];
+  };
+  const attribute = declaration('data-plugin');
+  const id = declaration(pkg.name);
   assert.match(
     source,
-    new RegExp(`STYLE_ID\\s*=\\s*"${escaped}"`),
+    new RegExp(`\\.setAttribute\\(${escape(attribute)}\\s*,\\s*${escape(id)}\\)`),
     `the client half must tag its <style> with "${pkg.name}", not a short historical id`,
   );
 });

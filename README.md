@@ -256,7 +256,7 @@ Invoke-WebRequest 'http://127.0.0.1:3080/dsh-better-workspace/api/state' | Selec
 | `POST` | `/delete/preview` | 逐条给出删除判定 |
 | `POST` | `/delete/execute` | 执行删除 |
 
-所有写请求**必须**带 `expectedRevision`（缺失返回 `400 revision-required`），不一致返回 `409` 并附 `currentRevision`，客户端重新拉取后重试。没有任何改变可言的写（归入已在的分组、改成同名）不会落盘、也不推进 revision，因此不会让别的窗口收到假冲突。`/delete/*` 是命令式操作、`/sessions/adopt` 是对宿主既有事实的幂等修复，二者不参与 revision 校验。
+所有写请求**必须**带 `expectedRevision`（缺失返回 `400 revision-required`），不一致返回 `409` 并附 `currentRevision`，客户端重新拉取后重试。没有任何改变可言的写（归入已在的分组、改成同名）不会落盘、也不推进 revision，因此不会让别的窗口收到假冲突。成功（含「无变化」）的写响应会附带 `snapshot`，与 `GET /state` 的 `result` 同构；客户端直接应用它，不再为一次成功写入额外回读。`409`、超时和存储异常仍会回读，因为此时本地 revision 已不可信。`/delete/*` 是命令式操作、`/sessions/adopt` 是对宿主既有事实的幂等修复，二者不参与 revision 校验。
 
 「在文件夹显示 / 在应用中打开」不经过本插件自己的路由：它直接调用宿主 `@deepseek-ai/dsh-host-open-in-app` 的 `GET /open-in-app/apps`（应用目录）、`GET /open-in-app/icon/<id>`（应用真实图标）与 `POST /open-in-app/open`（启动），因此应用探测、顺序、图标与启动行为都跟随宿主；插件只负责把这两条命令挂到自己的菜单里。
 

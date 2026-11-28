@@ -64,6 +64,7 @@ await build({
   entryPoints: ['client/index.jsx'],
   outfile: bundlePath,
   bundle: true,
+  minify: true,
   platform: 'browser',
   format: 'cjs',
   target: ['es2020'],

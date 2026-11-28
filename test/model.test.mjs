@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildTree, buildWorkspaceOptions, locateSessionPlan, mainSessionId, basename, samePath, moveWithin, orderByManual, promoteSessionOrder, REVEAL_LIMIT, SEARCH_RESULT_LIMIT, topicOfSession, ungroupedSessionIds, workspaceSessionIds, DEFAULT_TOPIC_ID, UNGROUPED_WORKSPACE_ID } from '../client/model.js';
+import { buildTree, buildWorkspaceList, buildWorkspaceOptions, withWorkspaceCounts, locateSessionPlan, mainSessionId, basename, samePath, moveWithin, orderByManual, promoteSessionOrder, REVEAL_LIMIT, SEARCH_RESULT_LIMIT, topicOfSession, ungroupedSessionIds, workspaceSessionIds, DEFAULT_TOPIC_ID, UNGROUPED_WORKSPACE_ID } from '../client/model.js';
 import { setLanguage } from '../client/i18n.js';
 
 const WS_A = 'ws_a';
@@ -578,6 +578,19 @@ test('workspace options carry live and archived counts', () => {
   assert.equal(alpha.archivedCount, 1);
   assert.equal(basename('D:/work/alpha/'), 'alpha');
   assert.equal(basename(''), '');
+});
+
+test('the base workspace list names every workspace without walking its sessions', () => {
+  const { items, list, archivedIds } = fixture();
+  const base = buildWorkspaceList({ items });
+  const alpha = base.find((option) => option.workspaceId === WS_A);
+  assert.equal(alpha.title, 'Alpha');
+  assert.deepEqual(alpha.sessionIds, items.find((item) => item.workspaceId === WS_A).sessionIds);
+  assert.equal('visibleCount' in alpha, false, 'counts belong to the header pass');
+  // The same list can be completed later without rebuilding the workspace identities.
+  const counted = withWorkspaceCounts({ workspaces: base, list, archivedIds });
+  assert.equal(counted[0].title, alpha.title);
+  assert.equal(counted.find((option) => option.workspaceId === WS_A).visibleCount, 3);
 });
 
 test('an unlabeled workspace falls back to its path basename', () => {

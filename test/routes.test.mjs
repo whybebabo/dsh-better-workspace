@@ -353,6 +353,42 @@ test('/state stays a read-only GET carrying the topic document', async () => {
   });
 });
 
+test('changed and unchanged writes return the exact committed /state snapshot', async () => {
+  await withHome(async (home) => {
+    const { find } = await boot({ home });
+    const created = await call(find(`${API}/topics/create`), fakeRequest({
+      body: { workspaceId: 'ws_a', name: 'A', expectedRevision: 0 },
+    }));
+    assert.equal(created.status, 200);
+    const state = await call(find(`${API}/state`), fakeRequest({ method: 'GET', body: undefined }));
+    assert.deepEqual(created.json.result.snapshot, state.json.result);
+    assert.equal('storage' in created.json.result.snapshot, false);
+
+    const unchanged = await call(find(`${API}/topics/update`), fakeRequest({
+      body: {
+        workspaceId: 'ws_a',
+        topicId: created.json.result.result.topic.id,
+        name: 'A',
+        expectedRevision: created.json.result.revision,
+      },
+    }));
+    assert.equal(unchanged.status, 200);
+    assert.equal(unchanged.json.result.unchanged, true);
+    assert.deepEqual(unchanged.json.result.snapshot, state.json.result);
+
+    const unchangedReorder = await call(find(`${API}/topics/reorder`), fakeRequest({
+      body: {
+        workspaceId: 'ws_a',
+        topicIds: state.json.result.workspaces.ws_a.topics.map((topic) => topic.id),
+        expectedRevision: created.json.result.revision,
+      },
+    }));
+    assert.equal(unchangedReorder.status, 200);
+    assert.equal(unchangedReorder.json.result.unchanged, true);
+    assert.deepEqual(unchangedReorder.json.result.snapshot, state.json.result);
+  });
+});
+
 test('the glyph table is a cached GET and no longer rides on /state', async () => {
   await withHome(async (home) => {
     const { find } = await boot({ home });

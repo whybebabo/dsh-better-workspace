@@ -22,6 +22,16 @@ export function sectionKey(group, section) {
   return section.kind === 'archived' ? `${group.workspaceId}:archived` : `${group.workspaceId}:${section.id}`;
 }
 
+/**
+ * A selection snapshot for a section with nothing selected.
+ *
+ * Every `Section` is memoized, so passing the one global `Set` made each checkbox toggle a new
+ * prop for every group in the tree and rebuilt the whole list. An empty section gets this
+ * constant instead: its identity never changes, so only the sections that actually gained or
+ * lost a selected row re-render.
+ */
+const EMPTY_SELECTED = new Set();
+
 function sectionLabel(section) {
   if (section.kind === 'archived') return t('topic.archived');
   return section.name;
@@ -576,6 +586,46 @@ export function TopicTree({
   currentWorkspaceId,
 }) {
   const selectedIds = React.useMemo(() => new Set(selection), [selection]);
+  /**
+   * Selection, projected onto each section.
+   *
+   * `selectedIds` changes identity on every toggle, so handing it to every memoized `Section`
+   * rebuilt all of them. This cache keeps one Set per section and reuses it while the section's
+   * selected ids are unchanged, which confines the re-render to the buckets a toggle touched.
+   * The key is the stabilized section object, so a rebuild that reuses its sections keeps the
+   * cached sets too.
+   */
+  const selectionCache = React.useRef(new WeakMap());
+  const selectionBySection = React.useMemo(() => {
+    // Nothing selected is the common case (every search and status refresh); do not walk the
+    // whole tree just to hand every section the same empty set.
+    if (selectedIds.size === 0) return null;
+    const map = new Map();
+    const cache = selectionCache.current;
+    for (const group of tree.groups) {
+      for (const section of group.sections) {
+        let ids = null;
+        for (const row of section.rows) {
+          if (!selectedIds.has(row.id)) continue;
+          if (ids === null) ids = [];
+          ids.push(row.id);
+        }
+        if (ids === null) {
+          map.set(section, EMPTY_SELECTED);
+          continue;
+        }
+        const cached = cache.get(section);
+        if (cached && cached.ids.length === ids.length && cached.ids.every((id, index) => id === ids[index])) {
+          map.set(section, cached.set);
+        } else {
+          const set = new Set(ids);
+          cache.set(section, { ids, set });
+          map.set(section, set);
+        }
+      }
+    }
+    return map;
+  }, [tree, selectedIds]);
   const selectMode = Boolean(prefs.selectMode);
   /**
    * The open menu's owner, split into the three keys the rows compare against. A session menu
@@ -744,7 +794,7 @@ export function TopicTree({
                         group={group}
                         schedules={schedules}
                         selectMode={selectMode}
-                        selectedIds={selectedIds}
+                        selectedIds={selectionBySection?.get(section) ?? EMPTY_SELECTED}
                         revealed={revealedBuckets.has(sectionKey(group, section))}
                         highlighted={highlighted}
                         locatedId={located}
