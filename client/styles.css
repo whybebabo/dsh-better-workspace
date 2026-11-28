@@ -1114,6 +1114,14 @@ html[data-platform='darwin'] [data-dts-covered] {
   height: 14px;
 }
 
+/* Real application icons from the stock `/open-in-app/icon/<id>` route (14px, like stock). */
+.dts-menu__img {
+  display: block;
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+}
+
 .dts-menu__item.is-danger .dts-menu__icon {
   color: inherit;
 }
@@ -1142,6 +1150,8 @@ html[data-platform='darwin'] [data-dts-covered] {
   top: -4px;
   left: calc(100% + 4px);
   z-index: 1;
+  /* At least as wide as its parent menu, like the stock submenu. */
+  min-width: 100%;
 }
 
 .dts-menu__caret {

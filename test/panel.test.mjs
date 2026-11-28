@@ -27,6 +27,8 @@ const API = '/dsh-better-workspace/api';
  */
 const DEFAULT_RESPONSES = {
   [`${API}/emojis?v=${encodeURIComponent(PKG.version)}`]: () => ({ ok: true, result: { emojis: ['\u{1F4C1}', '\u{1F4A1}', '\u{1F3A8}', '\u{1F680}'] } }),
+  // The stock open-in-app catalog (document-relative, not this plugin's API prefix).
+  'open-in-app/apps': () => ({ apps: ['explorer'] }),
 };
 
 let dom;
@@ -3553,7 +3555,7 @@ test('the row menu offers the commands the panel can carry out itself', async ()
   assert.equal(hints.length, 3, 'rename / fork / archive carry the stock shortcut hints');
 });
 
-test('the workspace and topic menus reveal the workspace folder', async () => {
+test('the workspace and topic menus open the workspace folder itself', async () => {
   responseOverrides[`${API}/state`] = stateResult;
   await mount();
   const revealFrom = async (trigger) => {
@@ -3570,24 +3572,38 @@ test('the workspace and topic menus reveal the workspace folder', async () => {
   };
   await revealFrom(find('.dts-row--group').querySelector('.dts-row__actions .dts-iconbtn[aria-label="更多操作"]'));
   assert.deepEqual(
-    calls.find((call) => call.url === `${API}/open`)?.body,
-    { app: 'filemanager', path: 'D:/work/one', reveal: true },
-    'the workspace menu asks the host to select the folder in the file manager',
+    calls.find((call) => call.url === 'open-in-app/open')?.body,
+    { app: 'explorer', path: 'D:/work/one' },
+    'the stock launch route opens the folder itself — not its parent, which /select used to show',
   );
   assert.equal(document.querySelector('.dts-pop--menu'), null, 'the menu closes before the launch');
 
   await revealFrom(find('.dts-row--topic', '设计').querySelector('.dts-iconbtn[aria-label="更多操作"]'));
   assert.equal(
-    calls.filter((call) => call.url === `${API}/open`).length,
+    calls.filter((call) => call.url === 'open-in-app/open').length,
     2,
     'the topic menu carries the same command for the workspace it lives in',
   );
 });
 
+test('show-in-folder is disabled when the host catalog has no file manager', async () => {
+  responseOverrides[`${API}/state`] = stateResult;
+  responseOverrides['open-in-app/apps'] = () => ({ apps: ['gitbash'] });
+  await mount();
+  await act(async () => {
+    find('.dts-row--group').querySelector('.dts-row__actions .dts-iconbtn[aria-label="更多操作"]')
+      .dispatchEvent(new window.Event('click', { bubbles: true }));
+  });
+  await tick();
+  const item = [...document.querySelectorAll('.dts-pop--menu .dts-menu__item')]
+    .find((node) => node.querySelector('.dts-menu__label').textContent.trim() === '在文件夹显示');
+  assert.equal(item.disabled, true, 'the stock workspace menu disables reveal instead of hiding it');
+  assert.equal(calls.some((call) => call.method === 'POST' && call.url === 'open-in-app/open'), false);
+});
+
 test('the session menu opens the session folder in the chosen app', async () => {
-  const state = stateResult();
-  state.result.apps = ['filemanager', 'gitbash'];
-  responseOverrides[`${API}/state`] = () => state;
+  responseOverrides[`${API}/state`] = stateResult;
+  responseOverrides['open-in-app/apps'] = () => ({ apps: ['explorer', 'gitbash'] });
   await mount();
   const row = find('.dts-row--session', '会话 0');
   await act(async () => {
@@ -3611,7 +3627,12 @@ test('the session menu opens the session folder in the chosen app', async () => 
   assert.deepEqual(
     [...flyout.querySelectorAll('.dts-menu__item')].map((node) => node.querySelector('.dts-menu__label').textContent.trim()),
     ['文件资源管理器', 'Git Bash'],
-    'the apps reported by /state are offered',
+    'the host catalog is offered in its own order, with the stock labels',
+  );
+  assert.deepEqual(
+    [...flyout.querySelectorAll('.dts-menu__img')].map((node) => node.getAttribute('src')),
+    ['open-in-app/icon/explorer', 'open-in-app/icon/gitbash'],
+    'each row carries the real application icon from the stock icon route',
   );
 
   await act(async () => {
@@ -3621,9 +3642,9 @@ test('the session menu opens the session folder in the chosen app', async () => 
   });
   await tick();
   assert.deepEqual(
-    calls.find((call) => call.url === `${API}/open`)?.body,
+    calls.find((call) => call.url === 'open-in-app/open')?.body,
     { app: 'gitbash', path: 'D:/work/one' },
-    'the chosen app receives the session cwd',
+    'the chosen app launches through the stock route with the session cwd',
   );
   assert.equal(document.querySelector('.dts-pop--menu'), null, 'picking an app closes the whole menu');
 });

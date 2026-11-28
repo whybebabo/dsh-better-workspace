@@ -107,7 +107,6 @@ test('every route is registered on both carriers', async () => {
       `${API}/topics/reorder`,
       `${API}/assign`,
       `${API}/sessions/adopt`,
-      `${API}/open`,
       `${API}/delete/preview`,
       `${API}/delete/execute`,
     ].sort();
@@ -126,10 +125,6 @@ test('every route is registered on both carriers', async () => {
     // The Desktop carrier is loopback-authenticated, but the absolute path is still not part of
     // the contract the panel consumes; it lives in README's data section instead.
     assert.equal('storage' in body.result, false, 'the payload carries no absolute storage path');
-    assert.ok(
-      Array.isArray(body.result.apps) && body.result.apps.includes('filemanager'),
-      'the state names the apps the open-in-app menu may offer',
-    );
   });
 });
 
@@ -144,31 +139,6 @@ test('enableDelete:false answers 403 on both delete routes and hides the command
     const state = await call(find(`${API}/state`), fakeRequest({ method: 'GET' }));
     assert.equal(state.status, 200);
     assert.equal(state.json.result.deleteAvailable, false);
-  });
-});
-
-test('the open route refuses an unknown app and a target that is not an absolute folder', async () => {
-  await withHome(async (home) => {
-    const { find } = await boot({ home });
-    const open = (body) => call(find(`${API}/open`), fakeRequest({ body }));
-
-    const unknown = await open({ app: 'vim', path: home });
-    assert.equal(unknown.status, 400);
-    assert.equal(unknown.json.code, 'app-unavailable');
-
-    const relative = await open({ app: 'filemanager', path: 'relative/folder' });
-    assert.equal(relative.status, 400);
-    assert.equal(relative.json.code, 'bad-path');
-
-    const missing = await open({ app: 'filemanager', path: join(home, 'missing') });
-    assert.equal(missing.status, 400);
-    assert.equal(missing.json.code, 'path-missing');
-
-    const file = join(home, 'note.txt');
-    await writeFile(file, 'x', 'utf8');
-    const notDir = await open({ app: 'filemanager', path: file });
-    assert.equal(notDir.status, 400);
-    assert.equal(notDir.json.code, 'not-directory');
   });
 });
 

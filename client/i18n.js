@@ -56,11 +56,11 @@ const zh = {
   'action.revealInFolder': '在文件夹显示',
   'action.openInApp': '在应用中打开',
 
-  'openIn.filemanager': '文件资源管理器',
-  'openIn.gitbash': 'Git Bash',
-  'openIn.pathMissing': '文件夹不存在或已被移动',
-  'openIn.notFolder': '只能打开文件夹',
-  'openIn.appMissing': '当前系统未安装该应用',
+  'openIn.app.finder': '访达',
+  'openIn.app.explorer': '文件资源管理器',
+  'openIn.app.filemanager': '文件管理器',
+  'openIn.app.terminal': '终端',
+  'openIn.revealFinder': '在 Finder 中显示',
   'openIn.failed': '无法打开文件夹',
 
   'menu.locate': '定位当前会话',
@@ -316,11 +316,11 @@ const en = {
   'action.revealInFolder': 'Show in folder',
   'action.openInApp': 'Open in app',
 
-  'openIn.filemanager': 'File Explorer',
-  'openIn.gitbash': 'Git Bash',
-  'openIn.pathMissing': 'That folder no longer exists or was moved',
-  'openIn.notFolder': 'Only folders can be opened',
-  'openIn.appMissing': 'That app is not installed',
+  'openIn.app.finder': 'Finder',
+  'openIn.app.explorer': 'File Explorer',
+  'openIn.app.filemanager': 'Files',
+  'openIn.app.terminal': 'Terminal',
+  'openIn.revealFinder': 'Show in Finder',
   'openIn.failed': 'Could not open the folder',
 
   'menu.locate': 'Locate current session',

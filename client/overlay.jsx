@@ -14,8 +14,9 @@ import { buildTree, buildWorkspaceOptions, DEFAULT_TOPIC_ID, locateSessionPlan, 
 import { createPanelStore } from './store.js';
 import { beginReorder, currentDrag, endDrag, readDragPayload, reorderVerdict, sessionReorderVerdict, writeReorderPayload } from './dnd.js';
 import { runSessionAction, mergeOutcomes, BATCH_LIMIT } from './batch.js';
-import { cx, Popover, MenuItem, SubMenuItem, Icon, StateMark, useLanguage, TopicMark, FocusReturnScope } from './widgets.jsx';
+import { cx, Popover, MenuItem, SubMenuItem, AppIcon, Icon, StateMark, useLanguage, TopicMark, FocusReturnScope } from './widgets.jsx';
 import { api } from './api.js';
+import { appLabel, FILE_MANAGER_APPS, nameableApps, OPEN_IN_APP_ROUTES } from './open-in-app.js';
 import { Header } from './header.jsx';
 import { sectionKey, TopicTree } from './topic-tree.jsx';
 import { BatchBar } from './batch-bar.jsx';
@@ -1682,19 +1683,18 @@ export function OverlayPanel({ actions, schedules }) {
   };
 
   /**
-   * 「在文件夹显示」/「在应用中打开」: the two file commands the stock menus carry.
-   *
-   * Both resolve a folder the panel already knows (a workspace path, or the session's own
-   * `cwd`) and ask the host to launch the app — the browser half cannot open a local folder
-   * itself. A refused launch is surfaced as a toast; a successful one is its own window, so
-   * silence is the right feedback.
+   * 「在文件夹显示」/「在应用中打开」 ride the stock `open-in-app` host routes (see
+   * open-in-app.js): the app list, its order, the real application icons and the launch itself
+   * stay the host's own, so the entries read exactly like the stock menus. The browser cannot
+   * open a local folder, so the launch travels back to the host.
    */
-  const openFolder = (payload) => {
+  const openApps = nameableApps(state.apps);
+  const fileManager = openApps.find((id) => FILE_MANAGER_APPS.includes(id));
+  // Stock label rule: macOS says “Show in Finder”, every other desktop “Show in folder”.
+  const revealLabel = openApps.includes('finder') ? t('openIn.revealFinder') : t('action.revealInFolder');
+  const openIn = (app, path) => {
     setMenu(null);
-    api.openInApp(payload).catch((error) => flash(error?.message ?? String(error), 'bad'));
-  };
-  const revealFolder = (path) => {
-    if (path) openFolder({ app: 'filemanager', path, reveal: true });
+    api.openInApp({ app, path }).catch((error) => flash(error?.message ?? t('openIn.failed'), 'bad'));
   };
   /** The directory a session's "open in app" targets: its own cwd, else its workspace's path. */
   const sessionFolder = (row) => list.byId?.[row.id]?.cwd
@@ -1800,19 +1800,19 @@ export function OverlayPanel({ actions, schedules }) {
       </MenuItem>,
     );
     const folder = sessionFolder(row);
-    if (folder && (state.apps ?? []).length > 0) {
+    if (folder && openApps.length > 0) {
       items.push(
         <SubMenuItem
           key="open"
           label={t('action.openInApp')}
           icon={<Icon name="move" />}
-          items={state.apps.map((app) => (
+          items={openApps.map((app) => (
             <MenuItem
               key={app}
-              icon={<Icon name={app === 'gitbash' ? 'terminal' : 'folder'} />}
-              onSelect={() => openFolder({ app, path: folder })}
+              icon={<AppIcon src={OPEN_IN_APP_ROUTES.icon(app)} />}
+              onSelect={() => openIn(app, folder)}
             >
-              {t(app === 'gitbash' ? 'openIn.gitbash' : 'openIn.filemanager')}
+              {appLabel(app)}
             </MenuItem>
           ))}
         >
@@ -1879,12 +1879,12 @@ export function OverlayPanel({ actions, schedules }) {
         </MenuItem>,
       );
     }
-    // A topic is a folder inside its workspace, so "show in folder" reveals the workspace —
+    // A topic is a folder inside its workspace, so "show in folder" opens the workspace —
     // the same command the workspace menu carries.
     if (group.path) {
       items.push(
-        <MenuItem key="reveal" icon={<Icon name="folder" />} onSelect={() => revealFolder(group.path)}>
-          {t('action.revealInFolder')}
+        <MenuItem key="reveal" icon={<Icon name="folder" />} disabled={!fileManager} onSelect={() => openIn(fileManager, group.path)}>
+          {revealLabel}
         </MenuItem>,
       );
     }
@@ -1944,8 +1944,8 @@ export function OverlayPanel({ actions, schedules }) {
     // Stock order: rename, show in folder, then the destructive command behind a separator.
     if (group.path) {
       items.push(
-        <MenuItem key="reveal" icon={<Icon name="folder" />} onSelect={() => revealFolder(group.path)}>
-          {t('action.revealInFolder')}
+        <MenuItem key="reveal" icon={<Icon name="folder" />} disabled={!fileManager} onSelect={() => openIn(fileManager, group.path)}>
+          {revealLabel}
         </MenuItem>,
       );
     }

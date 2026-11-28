@@ -26,7 +26,6 @@ const HOST_MODULES = [
   'lib/delete.js',
   'lib/session-files.js',
   'lib/adopt.js',
-  'lib/opener.js',
   'lib/emojis.js',
 ];
 

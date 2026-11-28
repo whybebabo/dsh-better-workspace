@@ -111,11 +111,11 @@ export function createPanelStore(options = {}) {
     warningCode: null,
     deleteAvailable: false,
     /**
-     * Apps the host can open a folder in (`/state`). The file manager exists everywhere, so it
-     * is the default for a host that predates the field; Git Bash only appears when the host
-     * actually found its launcher.
+     * The stock open-in-app catalog (`/open-in-app/apps`): installed app ids in host menu
+     * order, or `null` until the host answered. The menus derive their entries from it, so an
+     * older host without the routes simply offers no open commands instead of failing.
      */
-    apps: ['filemanager'],
+    apps: null,
     emojis: [],
     revision: 0,
     workspaces: {},
@@ -191,6 +191,52 @@ export function createPanelStore(options = {}) {
       });
     return emojiRequest;
   }
+  /**
+   * The stock open-in-app catalog, read once per page like the glyph table.
+   *
+   * It is served by the host's own `open-in-app` package, so the entries, their order and
+   * their icons match the stock menus. A failed read is retried a bounded number of times
+   * (a page that boots before the host route answers must not lose the commands for good);
+   * a 404 / unparsable answer means the host predates the routes, and the menus stay without
+   * those commands.
+   */
+  let appsAttempted = false;
+  let appsFailures = 0;
+  let appsRequest = null;
+  function loadApps() {
+    if (disposed || state.apps !== null) return Promise.resolve(state.apps ?? []);
+    if (appsRequest) return appsRequest;
+    if (appsAttempted) return Promise.resolve([]);
+    appsAttempted = true;
+    const startedIn = generation;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    let timer = null;
+    if (controller) {
+      activeControllers.add(controller);
+      timer = setTimeout(() => controller.abort(), stateTimeoutMs);
+    }
+    appsRequest = api.openInApps(controller?.signal)
+      .then((payload) => {
+        const list = Array.isArray(payload?.apps) ? payload.apps.filter((id) => typeof id === 'string') : [];
+        if (!disposed && startedIn === generation) patch({ apps: list });
+        return list;
+      })
+      .catch((error) => {
+        const permanent = error instanceof ApiError && (error.status === 404 || error.code === 'bad-response');
+        if (!permanent && !disposed && appsFailures < 2) {
+          appsFailures += 1;
+          appsAttempted = false;
+        }
+        return [];
+      })
+      .finally(() => {
+        if (timer !== null) clearTimeout(timer);
+        appsRequest = null;
+        if (controller) activeControllers.delete(controller);
+      });
+    return appsRequest;
+  }
+
   /** Monotonic guard for `/state` reads; see `load()`. */
   let loadSeq = 0;
   /**
@@ -235,8 +281,10 @@ export function createPanelStore(options = {}) {
   async function load() {
     if (disposed) return false;
     // The glyph table is static and lives on its own route, so it is fetched once per page
-    // rather than riding along with every revisioned document read.
+    // rather than riding along with every revisioned document read; the stock app catalog is
+    // cached the same way.
     loadEmojis().catch(() => {});
+    loadApps().catch(() => {});
     // Reads are not serialized with writes, so two GETs can land out of order. Only the newest
     // one may patch the mirror: a stale snapshot used to overwrite a newer revision and turn the
     // *next* write into a phantom "changed in another window" conflict.
@@ -284,7 +332,6 @@ export function createPanelStore(options = {}) {
         warning: result.warning ?? null,
         warningCode: result.warningCode ?? null,
         deleteAvailable: Boolean(result.deleteAvailable),
-        apps: Array.isArray(result.apps) && result.apps.length > 0 ? result.apps : ['filemanager'],
         revision: result.revision,
         workspaces: result.workspaces ?? {},
       });

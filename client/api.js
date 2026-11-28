@@ -13,6 +13,7 @@
  * as a plain failure: its outcome is unknown, and the caller must reconcile.
  */
 import { t } from './i18n.js';
+import { OPEN_IN_APP_ROUTES } from './open-in-app.js';
 
 const API = '/dsh-better-workspace/api';
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -43,11 +44,6 @@ const CODE_TEXT = {
   'bad-session-id': 'error.badRequest',
   'bad-json': 'error.badRequest',
   'body-too-large': 'error.badRequest',
-  'bad-path': 'error.badRequest',
-  'path-missing': 'openIn.pathMissing',
-  'not-directory': 'openIn.notFolder',
-  'app-unavailable': 'openIn.appMissing',
-  'open-failed': 'openIn.failed',
   'store-locked': 'error.storeLocked',
   'store-read-only': 'error.storeReadOnly',
   'store-unreadable': 'error.storeUnreadable',
@@ -140,6 +136,31 @@ function mutation(path, payload, options) {
   return request(path, { method: 'POST', body: payload, ...options });
 }
 
+/**
+ * The stock open-in-app routes carry no `{ok, result}` envelope and are document-relative (see
+ * `open-in-app.js`), so they get their own transport: plain `response.ok` and the parsed body.
+ * Every failure reads the same in the panel — the stock menus report one "open failed" line.
+ */
+async function openInRequest(path, { method = 'GET', body, signal, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
+  const controller = !signal && typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const response = await fetch(path, {
+      method,
+      signal: signal ?? controller?.signal,
+      headers: body === undefined ? {} : { 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    if (!response.ok) throw new ApiError(t('openIn.failed'), { status: response.status, code: 'open-failed' });
+    return await response.json();
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    throw new ApiError(t('openIn.failed'), { code: error?.name === 'AbortError' ? 'timeout' : 'network' });
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
 export const api = {
   state: (signal) => request(`${API}/state`, { method: 'GET', signal }),
   /** Static glyph table, fetched once per page (see the store's one-shot emoji fetch). */
@@ -150,8 +171,10 @@ export const api = {
   deleteTopic: (payload, options) => mutation(`${API}/topics/delete`, payload, options),
   assign: (payload, options) => mutation(`${API}/assign`, payload, options),
   adoptSessions: (options) => mutation(`${API}/sessions/adopt`, {}, options),
-  /** 「在文件夹显示」/「在应用中打开」: the host spawns the chosen app at the folder. */
-  openInApp: (payload, options) => mutation(`${API}/open`, payload, options),
+  /** The stock app catalog, in host menu order: `{apps: string[]}`. */
+  openInApps: (signal) => openInRequest(OPEN_IN_APP_ROUTES.apps, { signal }),
+  /** 「在文件夹显示」/「在应用中打开」: the host launches the chosen app at the folder. */
+  openInApp: (payload) => openInRequest(OPEN_IN_APP_ROUTES.open, { method: 'POST', body: payload }),
   deletePreview: (sessionIds, options) => mutation(`${API}/delete/preview`, { sessionIds }, options),
   deleteExecute: (payload, options) => mutation(`${API}/delete/execute`, payload, options),
 };

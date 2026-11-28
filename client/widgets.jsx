@@ -51,7 +51,6 @@ const HOST_ICONS = {
   fork: 'IconBranchOutlineRegular',
   caret: 'IconTriangleRightFillRegular',
   clock: 'IconClockOutlineRegular',
-  terminal: 'IconTerminalOutlineRegular',
 };
 
 function fallbackIcon(name, size = 16) {
@@ -98,7 +97,6 @@ const FALLBACK_PATHS = {
   caret: ['M5.5 3 11 8l-5.5 5Z'],
   locate: ['M8 2.4a5.6 5.6 0 1 0 0 11.2A5.6 5.6 0 0 0 8 2.4Z', 'M8 1v2.4', 'M8 12.6V15', 'M1 8h2.4', 'M12.6 8H15'],
   clock: ['M8 1.8a6.2 6.2 0 1 0 0 12.4A6.2 6.2 0 0 0 8 1.8Z', 'M8 4.6V8l2.4 1.4'],
-  terminal: ['M2.2 3.4h11.6v9.2H2.2z', 'm4.6 6.2 1.9 1.5-1.9 1.5', 'M8.8 9.4h2.6'],
 };
 
 /** Re-renders the caller whenever the UI language changes and returns the active id. */
@@ -461,6 +459,26 @@ export function SubMenuItem({ children, icon, items, label, disabled = false }) 
         </div>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * One application icon from the stock `/open-in-app/icon/<id>` route. Falls back to the
+ * native open glyph when the host serves no icon for that app, exactly like the stock menu.
+ */
+export function AppIcon({ src }) {
+  const [failed, setFailed] = React.useState(false);
+  if (!src || failed) return <Icon name="move" />;
+  return (
+    <img
+      className="dts-menu__img"
+      src={src}
+      width={14}
+      height={14}
+      alt=""
+      draggable={false}
+      onError={() => setFailed(true)}
+    />
   );
 }
 
