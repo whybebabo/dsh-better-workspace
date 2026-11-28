@@ -1772,7 +1772,6 @@ test('the row that owns an open menu keeps its action strip presented', async ()
   await tick();
   assert.ok(document.querySelector('.dts-pop--menu'), 'the row menu opens');
   assert.ok(row.classList.contains('is-menu-open'), 'the owner row keeps the presentation the pointer left behind');
-  assert.ok(trigger.classList.contains('is-active'), 'and its ⋯ trigger stays lit');
   assert.equal(find('.dts-row--session', '会话 0').classList.contains('is-menu-open'), false, 'no other row adopts the state');
 
   // Escape closes the menu; the row must go back to its resting presentation.

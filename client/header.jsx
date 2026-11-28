@@ -122,8 +122,6 @@ export function Header({
   onAddWorkspace,
   onCreateSession,
   onOpenHeaderMenu,
-  /** The ⋯ overflow menu is open: the trigger keeps its pressed state, like the ＋ button. */
-  menuOpen = false,
 }) {
   const [dropdown, setDropdown] = React.useState(null);
   const [create, setCreate] = React.useState(null);
@@ -202,7 +200,7 @@ export function Header({
         >
           <Icon name="plus" size={16} />
         </IconButton>
-        <IconButton label={t('action.menu')} title={t('action.menu')} active={menuOpen} onClick={(event) => onOpenHeaderMenu(event.currentTarget)}>
+        <IconButton label={t('action.menu')} title={t('action.menu')} onClick={(event) => onOpenHeaderMenu(event.currentTarget)}>
           <Icon name="ellipsis" size={16} />
         </IconButton>
       </div>

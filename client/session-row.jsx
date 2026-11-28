@@ -291,9 +291,6 @@ export const SessionRow = React.memo(function SessionRow({
               title={t('session.rowMenu')}
               className="dts-row__act"
               tabIndex={-1}
-              // The pressed trigger is the "selected" half of the open state: the row keeps its
-              // fill, the strip stays visible, and this button stays lit until the menu closes.
-              active={menuOpen}
               onClick={(event) => onMenu({ type: 'session', row, anchor: event.currentTarget })}
             >
               <Icon name="ellipsis" />

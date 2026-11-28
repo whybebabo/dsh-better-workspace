@@ -2597,7 +2597,6 @@ export function OverlayPanel({ actions, schedules }) {
               startSessionUnderTopic(workspaceId, topicId);
             }}
             onOpenHeaderMenu={(anchor) => handleMenu({ type: 'header', anchor })}
-            menuOpen={menu?.type === 'header'}
           />
         )}
 

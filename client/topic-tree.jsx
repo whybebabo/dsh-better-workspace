@@ -182,7 +182,6 @@ function GroupHeader({ group, selectMode, selectionCount, groupIds, groupHidden 
               label={t('action.menu')}
               title={t('action.menu')}
               tabIndex={-1}
-              active={menuOpen}
               onClick={(event) => onMenu({ type: 'workspace', group, anchor: event.currentTarget })}
             >
               <Icon name="ellipsis" />
@@ -411,7 +410,6 @@ function SectionHeader({ section, group, selectMode, selectedIds, onToggleCollap
                 label={t('action.menu')}
                 title={t('action.menu')}
                 tabIndex={-1}
-                active={menuOpen}
                 onClick={(event) => {
                   event.stopPropagation();
                   onMenu({ type: 'topic', section, group, anchor: event.currentTarget });

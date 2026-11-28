@@ -169,13 +169,17 @@ html[data-platform='darwin'] [data-dts-covered] {
 }
 
 .dts-iconbtn:hover:not(:disabled) {
-  background: var(--dsw-specific-sidebar-nav-item-hover, rgba(38, 49, 72, 0.06));
+  background: var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, 0.06));
   color: var(--dsw-alias-label-primary, #0f1115);
 }
 
+/* A toggled toolbar button (search open, select mode, the workspace filter). Stock paints its
+   `[aria-pressed=true]` tools with the same `interactive-bg-hover` it uses for hover; the
+   sidebar's nav-item `active` fill belongs to the workspace picker's option rows and badges,
+   and was reading as a much heavier state on a 28px button. */
 .dts-iconbtn.is-active {
   color: var(--dsw-alias-label-primary, #0f1115);
-  background: var(--dsw-specific-sidebar-nav-item-active, rgba(38, 49, 72, 0.1));
+  background: var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, 0.06));
 }
 
 .dts-iconbtn:disabled {
@@ -200,7 +204,7 @@ html[data-platform='darwin'] [data-dts-covered] {
 }
 
 .dts-btn:hover:not(:disabled) {
-  background: var(--dsw-specific-sidebar-nav-item-hover, rgba(38, 49, 72, 0.06));
+  background: var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, 0.06));
 }
 
 .dts-btn:disabled {
@@ -430,10 +434,15 @@ html[data-platform='darwin'] [data-dts-covered] {
    every rule below that answers `:hover` answers this class too: the strip that opened the menu
    has to stay on screen (and the row stays filled) until the menu closes, exactly like the
    stock sidebar — otherwise moving the mouse onto the menu left a row that no longer showed
-   what the commands would act on. */
+   what the commands would act on.
+
+   The fill is the host's `interactive-bg-hover`, the same token its own rows use for `:hover`,
+   `.selected` and `.menuOpen` (the sidebar has no `sidebar-nav-item-hover`: that name exists
+   only in this stylesheet, so its light-theme fallback was painted in dark mode too — a 6%
+   navy that measured as nothing, while the stock row came out a visible step lighter). */
 .dts-row:hover,
 .dts-row.is-menu-open {
-  background: var(--dsw-specific-sidebar-nav-item-hover, rgba(38, 49, 72, 0.06));
+  background: var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, 0.06));
 }
 
 .dts-row--group {
@@ -457,8 +466,12 @@ html[data-platform='darwin'] [data-dts-covered] {
 }
 
 
+/* The open session. Stock marks `.selected` with the same `interactive-bg-hover` it uses for
+   `:hover` — the row of the conversation you are reading is simply always tinted, and hovering
+   any row looks identical. (It used to paint `sidebar-nav-item-active`, a much brighter
+   #43454a in dark mode, which made the current row read as a stronger, unrelated state.) */
 .dts-row.is-current {
-  background: var(--dsw-specific-sidebar-nav-item-active, rgba(38, 49, 72, 0.08));
+  background: var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, 0.06));
 }
 
 /* Selection is a soft accent fill, not an outline: the stock list marks the current row with
@@ -682,14 +695,6 @@ html[data-platform='darwin'] [data-dts-covered] {
 .dts-row__act.dts-iconbtn:hover:not(:disabled) {
   color: var(--dsw-alias-label-primary, #0f1115);
   background: var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, 0.08));
-}
-
-/* The ⋯ that owns the open menu keeps the pressed fill and the primary label colour: the strip
-   buttons sit at the tertiary colour by default, and this is the "selected" cue that survives
-   the pointer moving onto the menu surface. */
-.dts-row__act.dts-iconbtn.is-active {
-  color: var(--dsw-alias-label-primary, #0f1115);
-  background: var(--dsw-specific-sidebar-nav-item-active, rgba(38, 49, 72, 0.1));
 }
 
 .dts-row__chevron {
@@ -1497,7 +1502,7 @@ html[data-platform='darwin'] [data-dts-covered] {
 }
 
 .dts-dialog--settings .dts-emojis__item:hover {
-  background: var(--dsw-alias-bg-layer-4, rgba(38, 49, 72, 0.06));
+  background: var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, 0.06));
 }
 
 .dts-dialog--settings .dts-emojis__item.is-active {
