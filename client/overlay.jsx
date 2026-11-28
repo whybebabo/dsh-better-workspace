@@ -14,7 +14,8 @@ import { buildTree, buildWorkspaceOptions, DEFAULT_TOPIC_ID, locateSessionPlan, 
 import { createPanelStore } from './store.js';
 import { beginReorder, currentDrag, endDrag, readDragPayload, reorderVerdict, sessionReorderVerdict, writeReorderPayload } from './dnd.js';
 import { runSessionAction, mergeOutcomes, BATCH_LIMIT } from './batch.js';
-import { cx, Popover, MenuItem, Icon, StateMark, useLanguage, TopicMark, FocusReturnScope } from './widgets.jsx';
+import { cx, Popover, MenuItem, SubMenuItem, Icon, StateMark, useLanguage, TopicMark, FocusReturnScope } from './widgets.jsx';
+import { api } from './api.js';
 import { Header } from './header.jsx';
 import { sectionKey, TopicTree } from './topic-tree.jsx';
 import { BatchBar } from './batch-bar.jsx';
@@ -1681,6 +1682,26 @@ export function OverlayPanel({ actions, schedules }) {
   };
 
   /**
+   * 「在文件夹显示」/「在应用中打开」: the two file commands the stock menus carry.
+   *
+   * Both resolve a folder the panel already knows (a workspace path, or the session's own
+   * `cwd`) and ask the host to launch the app — the browser half cannot open a local folder
+   * itself. A refused launch is surfaced as a toast; a successful one is its own window, so
+   * silence is the right feedback.
+   */
+  const openFolder = (payload) => {
+    setMenu(null);
+    api.openInApp(payload).catch((error) => flash(error?.message ?? String(error), 'bad'));
+  };
+  const revealFolder = (path) => {
+    if (path) openFolder({ app: 'filemanager', path, reveal: true });
+  };
+  /** The directory a session's "open in app" targets: its own cwd, else its workspace's path. */
+  const sessionFolder = (row) => list.byId?.[row.id]?.cwd
+    || options.find((option) => option.workspaceId === row.workspaceId)?.path
+    || '';
+
+  /**
    * Same order, wording, icons and shortcut hints as the stock session menu, with the two
    * topic commands appended after a separator. Archived rows follow the stock menu even more
    * closely: no pin (an archived session cannot be pinned), no "move to topic" — only the
@@ -1778,6 +1799,27 @@ export function OverlayPanel({ actions, schedules }) {
         {t('session.copyId')}
       </MenuItem>,
     );
+    const folder = sessionFolder(row);
+    if (folder && (state.apps ?? []).length > 0) {
+      items.push(
+        <SubMenuItem
+          key="open"
+          label={t('action.openInApp')}
+          icon={<Icon name="move" />}
+          items={state.apps.map((app) => (
+            <MenuItem
+              key={app}
+              icon={<Icon name={app === 'gitbash' ? 'terminal' : 'folder'} />}
+              onSelect={() => openFolder({ app, path: folder })}
+            >
+              {t(app === 'gitbash' ? 'openIn.gitbash' : 'openIn.filemanager')}
+            </MenuItem>
+          ))}
+        >
+          {t('action.openInApp')}
+        </SubMenuItem>,
+      );
+    }
     if (!row.archived && row.workspaceId !== UNGROUPED_WORKSPACE_ID) {
       items.push(
         <div key="sep" className="dts-menu__sep" role="separator" />,
@@ -1820,78 +1862,106 @@ export function OverlayPanel({ actions, schedules }) {
         {t('topic.batchSelect')}
       </MenuItem>,
     ];
-    // The default group is system-owned: it can be filtered, filled and selected, but not
-    // renamed or deleted.
-    if (section.system) return items;
-    items.push(
+    // The default group is system-owned: it can be filtered, filled, selected and revealed,
+    // but not renamed or deleted.
+    if (!section.system) {
+      items.push(
+        <MenuItem
+          key="edit"
+          icon={<Icon name="edit" />}
+          onSelect={() => {
+            const topic = (store.topicsOf(group.workspaceId) ?? []).find((entry) => entry.id === section.id);
+            setMenu(null);
+            if (topic) setDialog({ type: 'edit', topic, workspaceId: group.workspaceId });
+          }}
+        >
+          {t('topic.rename')}
+        </MenuItem>,
+      );
+    }
+    // A topic is a folder inside its workspace, so "show in folder" reveals the workspace —
+    // the same command the workspace menu carries.
+    if (group.path) {
+      items.push(
+        <MenuItem key="reveal" icon={<Icon name="folder" />} onSelect={() => revealFolder(group.path)}>
+          {t('action.revealInFolder')}
+        </MenuItem>,
+      );
+    }
+    if (!section.system) {
+      items.push(
+        <MenuItem
+          key="delete"
+          danger
+          icon={<Icon name="trash" />}
+          onSelect={() => {
+            const topic = (store.topicsOf(group.workspaceId) ?? []).find((entry) => entry.id === section.id);
+            setMenu(null);
+            if (topic) setDialog({ type: 'deleteTopic', topic, workspaceId: group.workspaceId, count: topicSessionCount(group.workspaceId, section.id) });
+          }}
+        >
+          {t('topic.delete')}
+        </MenuItem>,
+      );
+    }
+    return items;
+  };
+
+  const workspaceMenu = (group) => {
+    const items = [
+      <MenuItem key="only" icon={<Icon name="folder" />} onSelect={() => { setMenu(null); pickWorkspace(group.workspaceId); }}>
+        {t('chip.workspace', { name: group.title })}
+      </MenuItem>,
       <MenuItem
-        key="edit"
-        icon={<Icon name="edit" />}
+        key="select"
+        icon={<Icon name="check" />}
         onSelect={() => {
-          const topic = (store.topicsOf(group.workspaceId) ?? []).find((entry) => entry.id === section.id);
           setMenu(null);
-          if (topic) setDialog({ type: 'edit', topic, workspaceId: group.workspaceId });
+          // Every bucket contributes only what it currently renders; `selectBucket` reports the
+          // buckets that still hide rows instead of widening the selection behind the user's back.
+          const scopes = group.sections.map((section) => scopeOf(group, section));
+          setPrefs({ selectMode: true });
+          store.setSelection(scopes.flatMap((scope) => scope.visible));
+          const hidden = scopes.reduce((total, scope) => total + scope.hidden.length, 0);
+          const shown = scopes.reduce((total, scope) => total + scope.visible.length, 0);
+          if (hidden > 0) flash(t('topic.selectHidden', { shown, hidden }), 'bad');
         }}
       >
-        {t('topic.rename')}
+        {t('topic.batchSelect')}
       </MenuItem>,
+      <MenuItem key="add" icon={<Icon name="plus" />} onSelect={() => { setMenu(null); setDialog({ type: 'create', workspaceId: group.workspaceId, reveal: true }); }}>
+        {t('action.addTopic')}
+      </MenuItem>,
+      <div key="sep" className="dts-menu__sep" role="separator" />,
+      <MenuItem
+        key="rename"
+        icon={<Icon name="edit" />}
+        onSelect={() => { setMenu(null); setDialog({ type: 'renameWorkspace', group }); }}
+      >
+        {t('action.rename')}
+      </MenuItem>,
+    ];
+    // Stock order: rename, show in folder, then the destructive command behind a separator.
+    if (group.path) {
+      items.push(
+        <MenuItem key="reveal" icon={<Icon name="folder" />} onSelect={() => revealFolder(group.path)}>
+          {t('action.revealInFolder')}
+        </MenuItem>,
+      );
+    }
+    items.push(
+      <div key="delete-sep" className="dts-menu__sep" role="separator" />,
       <MenuItem
         key="delete"
         danger
         icon={<Icon name="trash" />}
-        onSelect={() => {
-          const topic = (store.topicsOf(group.workspaceId) ?? []).find((entry) => entry.id === section.id);
-          setMenu(null);
-          if (topic) setDialog({ type: 'deleteTopic', topic, workspaceId: group.workspaceId, count: topicSessionCount(group.workspaceId, section.id) });
-        }}
+        onSelect={() => { setMenu(null); setDialog({ type: 'deleteWorkspace', group }); }}
       >
-        {t('topic.delete')}
+        {t('workspace.deleteTitle')}
       </MenuItem>,
     );
     return items;
   };
-
-  const workspaceMenu = (group) => [
-    <MenuItem key="only" icon={<Icon name="folder" />} onSelect={() => { setMenu(null); pickWorkspace(group.workspaceId); }}>
-      {t('chip.workspace', { name: group.title })}
-    </MenuItem>,
-    <MenuItem
-      key="select"
-      icon={<Icon name="check" />}
-      onSelect={() => {
-        setMenu(null);
-        // Every bucket contributes only what it currently renders; `selectBucket` reports the
-        // buckets that still hide rows instead of widening the selection behind the user's back.
-        const scopes = group.sections.map((section) => scopeOf(group, section));
-        setPrefs({ selectMode: true });
-        store.setSelection(scopes.flatMap((scope) => scope.visible));
-        const hidden = scopes.reduce((total, scope) => total + scope.hidden.length, 0);
-        const shown = scopes.reduce((total, scope) => total + scope.visible.length, 0);
-        if (hidden > 0) flash(t('topic.selectHidden', { shown, hidden }), 'bad');
-      }}
-    >
-      {t('topic.batchSelect')}
-    </MenuItem>,
-    <MenuItem key="add" icon={<Icon name="plus" />} onSelect={() => { setMenu(null); setDialog({ type: 'create', workspaceId: group.workspaceId, reveal: true }); }}>
-      {t('action.addTopic')}
-    </MenuItem>,
-    <div key="sep" className="dts-menu__sep" role="separator" />,
-    <MenuItem
-      key="rename"
-      icon={<Icon name="edit" />}
-      onSelect={() => { setMenu(null); setDialog({ type: 'renameWorkspace', group }); }}
-    >
-      {t('action.rename')}
-    </MenuItem>,
-    <MenuItem
-      key="delete"
-      danger
-      icon={<Icon name="trash" />}
-      onSelect={() => { setMenu(null); setDialog({ type: 'deleteWorkspace', group }); }}
-    >
-      {t('workspace.deleteTitle')}
-    </MenuItem>,
-  ];
 
   /**
    * "定位当前会话": expands whatever hides the open session, then scrolls its row into view.

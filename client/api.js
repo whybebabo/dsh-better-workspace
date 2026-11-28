@@ -43,6 +43,11 @@ const CODE_TEXT = {
   'bad-session-id': 'error.badRequest',
   'bad-json': 'error.badRequest',
   'body-too-large': 'error.badRequest',
+  'bad-path': 'error.badRequest',
+  'path-missing': 'openIn.pathMissing',
+  'not-directory': 'openIn.notFolder',
+  'app-unavailable': 'openIn.appMissing',
+  'open-failed': 'openIn.failed',
   'store-locked': 'error.storeLocked',
   'store-read-only': 'error.storeReadOnly',
   'store-unreadable': 'error.storeUnreadable',
@@ -145,6 +150,8 @@ export const api = {
   deleteTopic: (payload, options) => mutation(`${API}/topics/delete`, payload, options),
   assign: (payload, options) => mutation(`${API}/assign`, payload, options),
   adoptSessions: (options) => mutation(`${API}/sessions/adopt`, {}, options),
+  /** 「在文件夹显示」/「在应用中打开」: the host spawns the chosen app at the folder. */
+  openInApp: (payload, options) => mutation(`${API}/open`, payload, options),
   deletePreview: (sessionIds, options) => mutation(`${API}/delete/preview`, { sessionIds }, options),
   deleteExecute: (payload, options) => mutation(`${API}/delete/execute`, payload, options),
 };

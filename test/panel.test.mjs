@@ -1697,7 +1697,7 @@ test('the workspace menu keeps the native rename and delete commands', async () 
   };
   await openMenu();
   const labels = [...document.querySelectorAll('.dts-pop--menu .dts-menu__item')].map((node) => node.querySelector('.dts-menu__label').textContent.trim());
-  assert.deepEqual(labels, ['工作区:One', '选择此分组全部会话', '新建分组', '重命名', '删除工作区'], 'the row + owns the new-session action, not this menu');
+  assert.deepEqual(labels, ['工作区:One', '选择此分组全部会话', '新建分组', '重命名', '在文件夹显示', '删除工作区'], 'the row + owns the new-session action, not this menu');
 
   await act(async () => {
     [...document.querySelectorAll('.dts-pop--menu .dts-menu__item')].find((node) => node.textContent.trim() === '重命名').dispatchEvent(new window.Event('click', { bubbles: true }));
@@ -1761,7 +1761,7 @@ test('the topic menu no longer offers a new-session item', async () => {
   });
   await tick();
   const labels = [...document.querySelectorAll('.dts-pop--menu .dts-menu__item')].map((node) => node.querySelector('.dts-menu__label').textContent.trim());
-  assert.deepEqual(labels, ['只看此分组', '选择此分组全部会话', '重命名分组', '删除分组'], 'the row + owns the new-session action, not this menu');
+  assert.deepEqual(labels, ['只看此分组', '选择此分组全部会话', '重命名分组', '在文件夹显示', '删除分组'], 'the row + owns the new-session action, not this menu');
 });
 
 test('choosing a workspace in the create menu continues into the topic step', async () => {
@@ -3548,9 +3548,102 @@ test('the row menu offers the commands the panel can carry out itself', async ()
   const menu = document.querySelector('.dts-pop--menu');
   assert.ok(menu, 'the popover opened');
   const labels = [...menu.querySelectorAll('.dts-menu__item')].map((node) => node.querySelector('.dts-menu__label').textContent.trim());
-  assert.deepEqual(labels, ['置顶会话', '重命名', '分叉会话', '归档会话', '复制 Session ID', '移动到分组…', '永久删除'], labels.join('|'));
+  assert.deepEqual(labels, ['置顶会话', '重命名', '分叉会话', '归档会话', '复制 Session ID', '在应用中打开', '移动到分组…', '永久删除'], labels.join('|'));
   const hints = [...menu.querySelectorAll('.dts-menu__hint')].map((node) => node.textContent.trim());
   assert.equal(hints.length, 3, 'rename / fork / archive carry the stock shortcut hints');
+});
+
+test('the workspace and topic menus reveal the workspace folder', async () => {
+  responseOverrides[`${API}/state`] = stateResult;
+  await mount();
+  const revealFrom = async (trigger) => {
+    await act(async () => {
+      trigger.dispatchEvent(new window.Event('click', { bubbles: true }));
+    });
+    await tick();
+    await act(async () => {
+      [...document.querySelectorAll('.dts-pop--menu .dts-menu__item')]
+        .find((node) => node.querySelector('.dts-menu__label').textContent.trim() === '在文件夹显示')
+        .dispatchEvent(new window.Event('click', { bubbles: true }));
+    });
+    await tick();
+  };
+  await revealFrom(find('.dts-row--group').querySelector('.dts-row__actions .dts-iconbtn[aria-label="更多操作"]'));
+  assert.deepEqual(
+    calls.find((call) => call.url === `${API}/open`)?.body,
+    { app: 'filemanager', path: 'D:/work/one', reveal: true },
+    'the workspace menu asks the host to select the folder in the file manager',
+  );
+  assert.equal(document.querySelector('.dts-pop--menu'), null, 'the menu closes before the launch');
+
+  await revealFrom(find('.dts-row--topic', '设计').querySelector('.dts-iconbtn[aria-label="更多操作"]'));
+  assert.equal(
+    calls.filter((call) => call.url === `${API}/open`).length,
+    2,
+    'the topic menu carries the same command for the workspace it lives in',
+  );
+});
+
+test('the session menu opens the session folder in the chosen app', async () => {
+  const state = stateResult();
+  state.result.apps = ['filemanager', 'gitbash'];
+  responseOverrides[`${API}/state`] = () => state;
+  await mount();
+  const row = find('.dts-row--session', '会话 0');
+  await act(async () => {
+    row.querySelector('.dts-row__act').dispatchEvent(new window.Event('click', { bubbles: true }));
+  });
+  await tick();
+  const menu = document.querySelector('.dts-pop--menu');
+  const trigger = [...menu.querySelectorAll('.dts-menu__item')]
+    .find((node) => node.querySelector('.dts-menu__label').textContent.trim() === '在应用中打开');
+  assert.ok(trigger, 'the session menu carries the stock open-in-app entry');
+  assert.equal(trigger.getAttribute('aria-haspopup'), 'menu');
+  assert.equal(document.querySelector('.dts-menu__flyout'), null, 'the flyout stays closed until asked for');
+
+  await act(async () => {
+    trigger.dispatchEvent(new window.Event('click', { bubbles: true }));
+  });
+  await tick();
+  const flyout = document.querySelector('.dts-menu__flyout');
+  assert.ok(flyout, 'the submenu opens beside its parent item');
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true');
+  assert.deepEqual(
+    [...flyout.querySelectorAll('.dts-menu__item')].map((node) => node.querySelector('.dts-menu__label').textContent.trim()),
+    ['文件资源管理器', 'Git Bash'],
+    'the apps reported by /state are offered',
+  );
+
+  await act(async () => {
+    [...flyout.querySelectorAll('.dts-menu__item')]
+      .find((node) => node.querySelector('.dts-menu__label').textContent.trim() === 'Git Bash')
+      .dispatchEvent(new window.Event('click', { bubbles: true }));
+  });
+  await tick();
+  assert.deepEqual(
+    calls.find((call) => call.url === `${API}/open`)?.body,
+    { app: 'gitbash', path: 'D:/work/one' },
+    'the chosen app receives the session cwd',
+  );
+  assert.equal(document.querySelector('.dts-pop--menu'), null, 'picking an app closes the whole menu');
+});
+
+test('hovering the open-in-app entry opens its flyout after a moment', async () => {
+  responseOverrides[`${API}/state`] = stateResult;
+  await mount();
+  const row = find('.dts-row--session', '会话 0');
+  await act(async () => {
+    row.querySelector('.dts-row__act').dispatchEvent(new window.Event('click', { bubbles: true }));
+  });
+  await tick();
+  const sub = document.querySelector('.dts-menu__sub');
+  assert.ok(sub, 'the entry is a submenu');
+  await act(async () => {
+    sub.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true, view: window }));
+  });
+  assert.equal(document.querySelector('.dts-menu__flyout'), null, 'not instant: sweeping the menu must not flash submenus');
+  await tick(160);
+  assert.ok(document.querySelector('.dts-menu__flyout'), 'the delayed hover opens it');
 });
 
 test('a session menu keeps its opening anchor when the hover-only trigger loses its box', async () => {
@@ -3728,7 +3821,7 @@ test('the menu works without any host-provided slot renderer', async () => {
   });
   await tick();
   const labels = [...document.querySelectorAll('.dts-pop--menu .dts-menu__item')].map((node) => node.querySelector('.dts-menu__label').textContent.trim());
-  assert.deepEqual(labels, ['置顶会话', '重命名', '分叉会话', '归档会话', '复制 Session ID', '移动到分组…', '永久删除']);
+  assert.deepEqual(labels, ['置顶会话', '重命名', '分叉会话', '归档会话', '复制 Session ID', '在应用中打开', '移动到分组…', '永久删除']);
 });
 
 test('the registration only injects slots and declares no foreign seats', async () => {
@@ -4134,7 +4227,7 @@ test('an archived row keeps the stock menu and only adds permanent delete', asyn
   });
   await tick();
   const labels = [...document.querySelectorAll('.dts-pop--menu .dts-menu__item')].map((node) => node.querySelector('.dts-menu__label').textContent.trim());
-  assert.deepEqual(labels, ['重命名', '分叉会话', '取消归档', '复制 Session ID', '永久删除'], labels.join('|'));
+  assert.deepEqual(labels, ['重命名', '分叉会话', '取消归档', '复制 Session ID', '在应用中打开', '永久删除'], labels.join('|'));
 });
 
 test('the batch result dialog names the sessions that are still running', async () => {

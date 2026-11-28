@@ -152,6 +152,7 @@ Expect `200`, with `ok: true` and your group data under `result.workspaces`.
 - **Reorder** — drag a group row; dropping on the upper or lower half of a target row decides the insert position. When a drag starts, every row at that level — the dragged one included — folds away in a wave that starts at the pointer (300 ms ease, 20 ms per row, up to four steps), so a long session list cannot cover the headers you are aiming at; on release they expand again and the rows glide to their new slots over 200 ms instead of snapping to a new order. Session drags behave the same way: the other groups of the workspace fold away while the source topic keeps its rows (that is the reorder area), so filing a session into a distant group only needs a drop on its header.
 - **Adopt the native expansion on activation** — when the panel first appears or is re-enabled, it reads `aria-expanded` from the native workspace rows and copies the workspace / 未分组 expansion into its own tree. Collapsing everything in the stock list and then enabling the plugin therefore shows everything collapsed. This adoption runs once per activation; from then on the panel's own chevrons and `⋯` menu own the state. Topic-level expansion is plugin-only, because the stock list has no folders.
 - **Only this group** — the filter in a group's `⋯` menu also locks to that group's workspace, so identically named groups never bleed across workspaces.
+- **Show in folder** — the workspace `⋯` and group `⋯` menus open the workspace folder in the system file manager with the folder selected (Explorer `/select` on Windows, Finder `-R` on macOS, the parent directory on Linux). The host process runs it, so the path must be an existing folder of a registered workspace.
 - **Delete** — clears assignments only; sessions return to the system default group. No sessions are deleted.
 
 Every workspace has a system default group. It cannot be renamed or deleted, but it reorders like any other group.
@@ -164,6 +165,7 @@ Every workspace has a system default group. It cannot be renamed or deleted, but
 - **Row hover** reveals `⋯ / archive / pin`, with the inline timestamp yielding to them;
 - **Drag** — onto another workspace is refused (guard); onto another group files the session there. While dragging, the other groups of the workspace fold away (the source topic stays open for in-group reordering), so a distant group only needs its header as the target;
 - **Pin** actually floats the row to the top of its group (host pin order, most recent first);
+- **Open in app** — the session `⋯` menu launches an app in the session's working directory (`cwd`, falling back to its workspace path): File Explorer and Git Bash (the latter only when the host found a Git Bash install at boot). The browser cannot open a local folder, so the host process runs this one too;
 - **Locate the open session** — the first item of the header `⋯` menu scrolls the session you are reading on the right into view and highlights it briefly, so you no longer expand group after group to find where it landed. Whatever hides it is opened along the way (a folded workspace, a folded group, a bucket past the 60-row page); if a search, an "only this group" filter or the 已归档 switch is what hides it, that view choice is released too and the toast says so — those are switches you set, so they are never rewritten silently. Nothing is persisted when the row was already on screen.
 
 ### Where a new session lands
@@ -250,10 +252,11 @@ Prefix `/dsh-better-workspace/api`, registered on both `webServer` (browser) and
 | `POST` | `/topics/reorder` | Reorder groups |
 | `POST` | `/assign` | File sessions into a group |
 | `POST` | `/sessions/adopt` | Re-attach sessions whose `cwd` belongs to a workspace but which the host never accounted (idempotent; safe to repeat) |
+| `POST` | `/open` | "Show in folder / Open in app": the host opens a folder in an app (absolute existing path only; spawned without a shell, arguments passed as a vector) |
 | `POST` | `/delete/preview` | Per-item deletion verdicts |
 | `POST` | `/delete/execute` | Perform the deletion |
 
-Every write **must** carry `expectedRevision` (missing → `400 revision-required`); a mismatch returns `409` with `currentRevision`, after which the client reloads and retries. A write that turns out to change nothing (filing a session into the group it already sits in, renaming to the same name) is neither persisted nor given a new revision, so it cannot hand another window a phantom conflict. `/delete/*` are imperative operations and `/sessions/adopt` is an idempotent repair of facts the host already owns, so neither participates in revision checks.
+Every write **must** carry `expectedRevision` (missing → `400 revision-required`); a mismatch returns `409` with `currentRevision`, after which the client reloads and retries. A write that turns out to change nothing (filing a session into the group it already sits in, renaming to the same name) is neither persisted nor given a new revision, so it cannot hand another window a phantom conflict. `/delete/*` and `/open` are imperative operations and `/sessions/adopt` is an idempotent repair of facts the host already owns, so none of them participates in revision checks.
 
 `/assign` and `/topics/create` carry one more guard: when the host can **prove** a session's `cwd` belongs to a different registered workspace, the request is refused with `400 cross-workspace`. It is allowed through when `workspaceRegistry` / `sessionPersistence` is missing or the session is not accounted yet — which is exactly the case for a brand-new session.
 
@@ -291,7 +294,7 @@ Both switches are configuration only and need no rebuild. Deleting the sidecar d
 npm install
 npm run build     # esbuild -> lib/client.js (window.__ModuleLoader__.load shell; externalizes react/react-dom/host primitives)
 npm run check     # loads lib/*.js as a real module graph and checks the bundle's registration id (not node --check)
-npm test          # 400 tests (1 skipped when the host lacks a capability)
+npm test          # 423 tests (1 skipped when the host lacks a capability)
 ```
 
 `client/` is the source; `lib/client.js` is the artifact (shipped in the package, do not edit by hand). `react`/`react-dom`/`jsdom` in the test setup are **dev dependencies only**: at runtime `require('react')` resolves to the instance the host already loaded (React 18.3.1, same as DSH 0.2.1), so a second React is never bundled.
@@ -340,6 +343,7 @@ The `github:...#v0.2.1` install path only works once a tag exists; the two are i
 - The cross-process "being written" check is a **conservative approximation**: the plugin cannot query the kernel lease from the browser or host process, so it uses the artifact's recent modification time (3 seconds when the session is known idle, 15 seconds when that cannot be probed). A session that just finished writing may be refused for that window (the preview reports `locked`; retry shortly), and conversely a quiet but still-running session may be missed — this boundary prefers to let something through rather than delete the wrong thing;
 - Inline rename and drag ordering depend on native DOM/junction behaviour; jsdom covers structure but not visuals ("status yields to the caret" is pure CSS, so deleting those rules leaves tests green and needs eyeballing);
 - The scheduled-task clock and hover block are drawn from `remote.schedule.catalog()`: the host's `sidebar.session.row.leading` / `.hover` slots can only be rendered by the declaring entry, so an overlay cannot borrow them; `cron` rules keep the host's raw `Cron {expression}（zone）` form without a human-readable preview. Note the namespace is an **independent cordis service** (`ctx.get('remote.schedule')`), not a property of `remote` — reading it as a property throws `cannot get property "remote.schedule" without inject`, which turns "service exists" into "service missing"; a resolution failure warns once via `console.warn`. If catalog fields are renamed in a later version these two surfaces stay blank, without affecting the rest of the panel;
+- "Show in folder / Open in app" is executed by the **host process**: in the Web build that is the machine running the server, so over a tunnel or SSH it opens the file manager on the remote machine. Git Bash is probed once at host boot — install it and restart the host to see the entry;
 - The npm package ships the built artifact; to track `main` or change the code, use the source install and `npm run build`;
 - The membership repair goes through the host's `workspace.attachSession`, which validates `cwd` by `realpath`: if the session's directory is gone or moved the attach is refused (the panel never forces it), and that session stays in Ungrouped — it can still be filed into a group, but its workspace membership cannot be restored. When `workspaceRegistry` / `sessionPersistence` are missing the route answers `available: false` and the panel silently skips;
 - "A new session stays in the default group" relies on the host marking it `blank` and putting it in `workspace.sessionIds`; without that it is still shown, just without a guaranteed first-bucket position;

@@ -1012,6 +1012,12 @@ html[data-platform='darwin'] [data-dts-covered] {
   max-width: min(360px, calc(100vw - 24px));
 }
 
+/* The row/group menus never scroll (their item lists are short), and a submenu flyout has to
+   paint outside the surface, so this one surface keeps clipping off. */
+.dts-pop--menu {
+  overflow: visible;
+}
+
 .dts-pop__head,
 .dts-pop__foot {
   padding: 4px 8px;
@@ -1117,6 +1123,33 @@ html[data-platform='darwin'] [data-dts-covered] {
   height: 0.5px;
   margin: 3px 8px;
   background: var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.08));
+}
+
+/* Submenu: the trigger keeps a full-width row, the flyout opens beside it. */
+.dts-menu__sub {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+}
+
+.dts-menu__sub.is-open > .dts-menu__item {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, 0.06));
+}
+
+.dts-menu__flyout {
+  position: absolute;
+  top: -4px;
+  left: calc(100% + 4px);
+  z-index: 1;
+}
+
+.dts-menu__caret {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  margin-left: 2px;
+  color: var(--dsw-alias-label-caption, #adb2b8);
 }
 
 .dts-menu__item--workspace {

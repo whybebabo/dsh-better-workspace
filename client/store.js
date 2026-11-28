@@ -110,6 +110,12 @@ export function createPanelStore(options = {}) {
     warning: null,
     warningCode: null,
     deleteAvailable: false,
+    /**
+     * Apps the host can open a folder in (`/state`). The file manager exists everywhere, so it
+     * is the default for a host that predates the field; Git Bash only appears when the host
+     * actually found its launcher.
+     */
+    apps: ['filemanager'],
     emojis: [],
     revision: 0,
     workspaces: {},
@@ -262,6 +268,7 @@ export function createPanelStore(options = {}) {
           warning: null,
           warningCode: null,
           deleteAvailable: false,
+          apps: [],
           revision: 0,
           workspaces: {},
         });
@@ -277,6 +284,7 @@ export function createPanelStore(options = {}) {
         warning: result.warning ?? null,
         warningCode: result.warningCode ?? null,
         deleteAvailable: Boolean(result.deleteAvailable),
+        apps: Array.isArray(result.apps) && result.apps.length > 0 ? result.apps : ['filemanager'],
         revision: result.revision,
         workspaces: result.workspaces ?? {},
       });

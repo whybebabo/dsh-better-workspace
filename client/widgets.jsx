@@ -51,6 +51,7 @@ const HOST_ICONS = {
   fork: 'IconBranchOutlineRegular',
   caret: 'IconTriangleRightFillRegular',
   clock: 'IconClockOutlineRegular',
+  terminal: 'IconTerminalOutlineRegular',
 };
 
 function fallbackIcon(name, size = 16) {
@@ -97,6 +98,7 @@ const FALLBACK_PATHS = {
   caret: ['M5.5 3 11 8l-5.5 5Z'],
   locate: ['M8 2.4a5.6 5.6 0 1 0 0 11.2A5.6 5.6 0 0 0 8 2.4Z', 'M8 1v2.4', 'M8 12.6V15', 'M1 8h2.4', 'M12.6 8H15'],
   clock: ['M8 1.8a6.2 6.2 0 1 0 0 12.4A6.2 6.2 0 0 0 8 1.8Z', 'M8 4.6V8l2.4 1.4'],
+  terminal: ['M2.2 3.4h11.6v9.2H2.2z', 'm4.6 6.2 1.9 1.5-1.9 1.5', 'M8.8 9.4h2.6'],
 };
 
 /** Re-renders the caller whenever the UI language changes and returns the active id. */
@@ -365,7 +367,7 @@ export function Popover({ anchor, anchorEl, fallbackRect = null, onClose, childr
   );
 }
 
-export function MenuItem({ children, onSelect, danger = false, disabled = false, hint, icon, className }) {
+export function MenuItem({ children, onSelect, danger = false, disabled = false, hint, icon, className, hasPopup = false, expanded = false }) {
   return (
     <button
       type="button"
@@ -375,6 +377,8 @@ export function MenuItem({ children, onSelect, danger = false, disabled = false,
       // `role="dialog"` is invalid ARIA and made screen readers announce a menu that does not
       // respond to menu keys.
       disabled={disabled}
+      aria-haspopup={hasPopup ? 'menu' : undefined}
+      aria-expanded={hasPopup ? expanded : undefined}
       onClick={(event) => {
         event.stopPropagation();
         if (!disabled) onSelect?.(event);
@@ -383,7 +387,80 @@ export function MenuItem({ children, onSelect, danger = false, disabled = false,
       {icon ? <span className="dts-menu__icon">{icon}</span> : null}
       <span className="dts-menu__label">{children}</span>
       {hint ? <span className="dts-menu__hint">{hint}</span> : null}
+      {hasPopup ? <span className="dts-menu__caret"><Icon name="chevronRight" size={12} /></span> : null}
     </button>
+  );
+}
+
+/**
+ * A menu item that opens a nested menu beside itself — the stock 「在应用中打开 ›」 entry.
+ *
+ * The flyout renders inside the same popover instead of a second `Popover`: the menu surface
+ * establishes a containing block (its backdrop-filter) and clips overflow, so a fixed child
+ * would be positioned against the wrong box. Anchoring the flyout to this item in normal flow
+ * (absolute inside a relatively-positioned wrapper) keeps the two surfaces aligned no matter
+ * where the popover opened.
+ *
+ * Hover opens after a short delay so sweeping the pointer down the menu does not flash every
+ * submenu; closing is delayed so the pointer can cross the seam into the flyout. Focus opens
+ * it too, which keeps the entries reachable with Tab.
+ */
+export function SubMenuItem({ children, icon, items, label, disabled = false }) {
+  const [open, setOpen] = React.useState(false);
+  const openTimer = React.useRef(null);
+  const closeTimer = React.useRef(null);
+  React.useEffect(() => () => {
+    clearTimeout(openTimer.current);
+    clearTimeout(closeTimer.current);
+  }, []);
+  const clearTimers = () => {
+    clearTimeout(openTimer.current);
+    clearTimeout(closeTimer.current);
+  };
+  const openNow = () => {
+    clearTimers();
+    setOpen(true);
+  };
+  const closeSoon = () => {
+    clearTimers();
+    closeTimer.current = setTimeout(() => setOpen(false), 200);
+  };
+  const hoverOpen = () => {
+    if (disabled || open) return;
+    clearTimers();
+    openTimer.current = setTimeout(() => setOpen(true), 100);
+  };
+  return (
+    <div
+      className={cx('dts-menu__sub', open && 'is-open')}
+      onMouseEnter={hoverOpen}
+      onMouseLeave={closeSoon}
+      onFocus={() => {
+        if (!disabled) openNow();
+      }}
+      onBlur={(event) => {
+        if (event.currentTarget.contains(event.relatedTarget)) return;
+        clearTimers();
+        setOpen(false);
+      }}
+    >
+      <MenuItem
+        icon={icon}
+        disabled={disabled}
+        hasPopup
+        expanded={open}
+        // Always open, never toggle: a click focuses the button first, and focus already opens
+        // the flyout — a toggle would see `open` and close it again on the same click.
+        onSelect={openNow}
+      >
+        {children}
+      </MenuItem>
+      {open ? (
+        <div className="dts-menu__flyout dts-pop dts-pop--auto" role="group" aria-label={label}>
+          {items}
+        </div>
+      ) : null}
+    </div>
   );
 }
 
