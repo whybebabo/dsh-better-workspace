@@ -1755,6 +1755,58 @@ test('clicking the same row or header trigger toggles its menu closed', async ()
   assert.equal(document.querySelector('.dts-pop--menu'), null, 'a second click on the same header trigger closes it');
 });
 
+/**
+ * The reported regression: opening the ⋯ menu left the row with no "selected" presentation, so
+ * moving the pointer onto the surface dropped the very strip that opened it (the timestamp came
+ * back, ⋯/archive/pin vanished) and the row no longer said which record the commands acted on.
+ * The stock sidebar keeps that row presented; the tree mirrors it with `is-menu-open`, and only
+ * the owner may carry it.
+ */
+test('the row that owns an open menu keeps its action strip presented', async () => {
+  responseOverrides[`${API}/state`] = stateResult;
+  await mount();
+
+  const row = find('.dts-row--session', '会话 1');
+  const trigger = row.querySelector('.dts-row__actions .dts-iconbtn');
+  await act(async () => trigger.dispatchEvent(new window.Event('click', { bubbles: true })));
+  await tick();
+  assert.ok(document.querySelector('.dts-pop--menu'), 'the row menu opens');
+  assert.ok(row.classList.contains('is-menu-open'), 'the owner row keeps the presentation the pointer left behind');
+  assert.ok(trigger.classList.contains('is-active'), 'and its ⋯ trigger stays lit');
+  assert.equal(find('.dts-row--session', '会话 0').classList.contains('is-menu-open'), false, 'no other row adopts the state');
+
+  // Escape closes the menu; the row must go back to its resting presentation.
+  await act(async () => {
+    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  });
+  await tick();
+  assert.equal(document.querySelector('.dts-pop--menu'), null, 'Escape closes the menu');
+  assert.equal(row.classList.contains('is-menu-open'), false, 'and releases the row');
+});
+
+test('group and topic menus present their own header row', async () => {
+  responseOverrides[`${API}/state`] = stateResult;
+  await mount();
+
+  const groupRow = find('.dts-row--group', 'One');
+  const groupTrigger = groupRow.querySelector('.dts-row__actions .dts-iconbtn[aria-label="更多操作"]');
+  await act(async () => groupTrigger.dispatchEvent(new window.Event('click', { bubbles: true })));
+  await tick();
+  assert.ok(groupRow.classList.contains('is-menu-open'), 'the workspace whose ⋯ opened stays presented');
+  assert.equal(find('.dts-row--topic', '设计').classList.contains('is-menu-open'), false, 'its topic rows do not');
+  await act(async () => groupTrigger.dispatchEvent(new window.Event('click', { bubbles: true })));
+  await tick();
+  assert.equal(groupRow.classList.contains('is-menu-open'), false);
+
+  const topicRow = find('.dts-row--topic', '设计');
+  await act(async () => {
+    topicRow.dispatchEvent(new window.Event('contextmenu', { bubbles: true, cancelable: true }));
+  });
+  await tick();
+  assert.ok(topicRow.classList.contains('is-menu-open'), 'a right-clicked topic keeps the same presentation');
+  assert.equal(groupRow.classList.contains('is-menu-open'), false, 'and the workspace header does not');
+});
+
 test('the topic menu no longer offers a new-session item', async () => {
   responseOverrides[`${API}/state`] = stateResult;
   await mount();

@@ -426,7 +426,13 @@ html[data-platform='darwin'] [data-dts-covered] {
   user-select: none;
 }
 
-.dts-row:hover {
+/* `is-menu-open` is the row whose ⋯ menu is showing. The pointer is on the surface by then, so
+   every rule below that answers `:hover` answers this class too: the strip that opened the menu
+   has to stay on screen (and the row stays filled) until the menu closes, exactly like the
+   stock sidebar — otherwise moving the mouse onto the menu left a row that no longer showed
+   what the commands would act on. */
+.dts-row:hover,
+.dts-row.is-menu-open {
   background: var(--dsw-specific-sidebar-nav-item-hover, rgba(38, 49, 72, 0.06));
 }
 
@@ -605,7 +611,8 @@ html[data-platform='darwin'] [data-dts-covered] {
 }
 
 .dts-row--group:hover .dts-row__count,
-.dts-row--group:focus-within .dts-row__count {
+.dts-row--group:focus-within .dts-row__count,
+.dts-row--group.is-menu-open .dts-row__count {
   display: inline;
 }
 
@@ -639,7 +646,8 @@ html[data-platform='darwin'] [data-dts-covered] {
 
 /* The stock row swaps its timestamp for the action strip: neither reserves space at rest. */
 .dts-row:hover .dts-row__actions,
-.dts-row:focus-within .dts-row__actions {
+.dts-row:focus-within .dts-row__actions,
+.dts-row.is-menu-open .dts-row__actions {
   display: inline-flex;
 }
 
@@ -650,13 +658,16 @@ html[data-platform='darwin'] [data-dts-covered] {
 }
 
 .dts-row--session:hover .dts-row__time,
-.dts-row--session:focus-within .dts-row__time {
+.dts-row--session:focus-within .dts-row__time,
+.dts-row--session.is-menu-open .dts-row__time {
   display: none;
 }
 
-/* Like the stock row, the pin marker yields to the hover strip — but only to :hover, so a
-   button that keeps focus after the click cannot keep the marker hidden forever. */
-.dts-row--session:hover .dts-row__pin {
+/* Like the stock row, the pin marker yields to the hover strip — but only while the row is
+   actually presented (hovered, or owning the open menu), so a button that keeps focus after the
+   click cannot keep the marker hidden forever. */
+.dts-row--session:hover .dts-row__pin,
+.dts-row--session.is-menu-open .dts-row__pin {
   display: none;
 }
 
@@ -671,6 +682,14 @@ html[data-platform='darwin'] [data-dts-covered] {
 .dts-row__act.dts-iconbtn:hover:not(:disabled) {
   color: var(--dsw-alias-label-primary, #0f1115);
   background: var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, 0.08));
+}
+
+/* The ⋯ that owns the open menu keeps the pressed fill and the primary label colour: the strip
+   buttons sit at the tertiary colour by default, and this is the "selected" cue that survives
+   the pointer moving onto the menu surface. */
+.dts-row__act.dts-iconbtn.is-active {
+  color: var(--dsw-alias-label-primary, #0f1115);
+  background: var(--dsw-specific-sidebar-nav-item-active, rgba(38, 49, 72, 0.1));
 }
 
 .dts-row__chevron {
@@ -756,26 +775,31 @@ html[data-platform='darwin'] [data-dts-covered] {
 }
 
 .dts-row--group:hover .dts-workspace-status,
-.dts-row--group:focus-visible .dts-workspace-status {
+.dts-row--group:focus-visible .dts-workspace-status,
+.dts-row--group.is-menu-open .dts-workspace-status {
   display: none;
 }
 
 .dts-row--group:hover .dts-folder,
-.dts-row--group:focus-visible .dts-folder {
+.dts-row--group:focus-visible .dts-folder,
+.dts-row--group.is-menu-open .dts-folder {
   display: none;
 }
 
 .dts-row--group:hover .dts-caret,
 .dts-row--group:focus-visible .dts-caret,
+.dts-row--group.is-menu-open .dts-caret,
 .dts-row--topic:hover .dts-caret,
-.dts-row--topic:focus-visible .dts-caret {
+.dts-row--topic:focus-visible .dts-caret,
+.dts-row--topic.is-menu-open .dts-caret {
   display: inline-flex;
 }
 
 /* The group's aggregate status shares the caret cell, but the caret wins: it replaces the
    marker whenever the row is hovered or keyboard-focused. */
 .dts-row--topic:hover .dts-section-status,
-.dts-row--topic:focus-visible .dts-section-status {
+.dts-row--topic:focus-visible .dts-section-status,
+.dts-row--topic.is-menu-open .dts-section-status {
   display: none;
 }
 

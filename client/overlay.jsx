@@ -2153,6 +2153,25 @@ export function OverlayPanel({ actions, schedules }) {
   const menuItems = menu ? { session: () => sessionMenu(menu.row), topic: () => topicMenu(menu), workspace: () => workspaceMenu(menu.group), header: () => headerMenu }[menu.type]?.() : null;
 
   /**
+   * Which row/group the open menu belongs to.
+   *
+   * The menu is a floating surface, so once the pointer travels to it the owner row loses
+   * `:hover` and its action strip — the very strip that opens the menu — collapsed out of
+   * view. The stock sidebar keeps that row presented while its menu is open (the row stays
+   * filled and the ⋯ stays lit), and the tree mirrors it through `is-menu-open`. Only the
+   * owner is marked; the header menu has no row.
+   */
+  const menuOwner = !menu
+    ? null
+    : menu.type === 'session' && menu.row
+      ? { type: 'session', id: menu.row.id }
+      : menu.type === 'topic' && menu.section
+        ? { type: 'topic', id: menu.section.id, workspaceId: menu.group?.workspaceId }
+        : menu.type === 'workspace' && menu.group
+          ? { type: 'workspace', id: menu.group.workspaceId }
+          : null;
+
+  /**
    * Topic chip in the composer row: shows which topic the open session belongs to and lets
    * the user file it (or move it out) without leaving the input. Rendered into the seat the
    * composer module keeps right after the native workspace picker.
@@ -2578,6 +2597,7 @@ export function OverlayPanel({ actions, schedules }) {
               startSessionUnderTopic(workspaceId, topicId);
             }}
             onOpenHeaderMenu={(anchor) => handleMenu({ type: 'header', anchor })}
+            menuOpen={menu?.type === 'header'}
           />
         )}
 
@@ -2609,6 +2629,7 @@ export function OverlayPanel({ actions, schedules }) {
             prefs={prefs}
             reveal={revealedTopic}
             located={located?.id ?? null}
+            menuOwner={menuOwner}
             selection={selectedIds}
             schedules={schedulesById}
             onOpenSession={treeHandlers.onOpenSession}

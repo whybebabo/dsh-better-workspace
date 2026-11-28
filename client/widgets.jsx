@@ -312,11 +312,12 @@ export function StateMark({ state, className }) {
  * test. Without that exclusion a toggling trigger closes the popover on pointerdown and
  * reopens it on the following click, making the menu appear impossible to dismiss.
  *
- * Some triggers disappear from layout while their menu is open: the session row's action strip
- * is `display:none` without hover/focus-within, and focusing the first menu item moves focus out
- * of the row. A later render then measures a 0×0 box and the menu jumped to the viewport origin.
- * `fallbackRect` is the box captured when the menu opened; it is used only when the live trigger
- * has no box, so a visible trigger still tracks scroll/resize as before.
+ * A trigger can leave the document while its menu is open (a list publish rebuilds the row that
+ * owns it); it then measures a 0×0 box and the menu jumped to the viewport origin. `fallbackRect`
+ * is the box captured when the menu opened; it is used only when the live trigger has no box, so
+ * a visible trigger still tracks scroll/resize as before. Row menus do not need it for the usual
+ * case any more: the panel pins the owner row (`is-menu-open`), so the action strip that opened
+ * the menu keeps its box even though focus moved to the first item.
  */
 export function Popover({ anchor, anchorEl, fallbackRect = null, onClose, children, align = 'left', width = 220, className, label = t('action.menu') }) {
   const ref = React.useRef(null);

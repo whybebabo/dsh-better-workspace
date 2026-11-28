@@ -95,7 +95,7 @@ function sectionMotionKey(group, section) {
   return `${group.workspaceId}:${section.kind}:${section.id ?? ''}`;
 }
 
-function GroupHeader({ group, selectMode, selectionCount, groupIds, groupHidden = 0, allSelected, onToggleGroup, onToggleCollapse, onMenu, onNewSession, isActiveWorkspace, reorder }) {
+function GroupHeader({ group, selectMode, selectionCount, groupIds, groupHidden = 0, allSelected, onToggleGroup, onToggleCollapse, onMenu, onNewSession, isActiveWorkspace, menuOpen = false, reorder }) {
   const hint = reorder?.hint;
   const virtual = Boolean(group.virtual);
   const statusLabel = statusText(group.status, group.statusKind);
@@ -106,7 +106,7 @@ function GroupHeader({ group, selectMode, selectionCount, groupIds, groupHidden 
   const dropAfter = hint?.level === 'workspace' && hint.id === group.workspaceId && hint.position === 'after';
   return (
     <div
-      className={cx('dts-row', 'dts-row--group', group.collapsed && 'is-collapsed', virtual && 'is-virtual', group.status && 'has-status', activeStatus && 'is-active-workspace', dropBefore && 'is-dropbefore', dropAfter && 'is-dropafter')}
+      className={cx('dts-row', 'dts-row--group', group.collapsed && 'is-collapsed', virtual && 'is-virtual', group.status && 'has-status', activeStatus && 'is-active-workspace', menuOpen && 'is-menu-open', dropBefore && 'is-dropbefore', dropAfter && 'is-dropafter')}
       role="treeitem"
       aria-expanded={!group.collapsed}
       aria-label={statusLabel ? `${group.title} · ${statusLabel} · ${t('workspace.count', { n: visibleCount })}` : undefined}
@@ -182,6 +182,7 @@ function GroupHeader({ group, selectMode, selectionCount, groupIds, groupHidden 
               label={t('action.menu')}
               title={t('action.menu')}
               tabIndex={-1}
+              active={menuOpen}
               onClick={(event) => onMenu({ type: 'workspace', group, anchor: event.currentTarget })}
             >
               <Icon name="ellipsis" />
@@ -201,7 +202,7 @@ function GroupHeader({ group, selectMode, selectionCount, groupIds, groupHidden 
   );
 }
 
-function SectionHeader({ section, group, selectMode, selectedIds, onToggleCollapse, onToggleSection, onMenu, onFilter, onNewSession, onDropSessions, onRename, reorder, selectableIds = [], hidden = 0, highlighted = false }) {
+function SectionHeader({ section, group, selectMode, selectedIds, onToggleCollapse, onToggleSection, onMenu, onFilter, onNewSession, onDropSessions, onRename, reorder, selectableIds = [], hidden = 0, highlighted = false, menuOpen = false }) {
   // `selectableIds` is the section's visible scope (model.selectableIds — the same derivation
   // every "select all" entry point uses). A fallback to `section.rows` here is exactly the bug:
   // it meant "select all" on an over-REVEAL_LIMIT group silently grabbed rows that were never
@@ -248,6 +249,7 @@ function SectionHeader({ section, group, selectMode, selectedIds, onToggleCollap
         dropBefore && 'is-dropbefore',
         dropAfter && 'is-dropafter',
         highlighted && 'is-revealed',
+        menuOpen && 'is-menu-open',
       )}
       role="treeitem"
       aria-expanded={!section.collapsed}
@@ -409,6 +411,7 @@ function SectionHeader({ section, group, selectMode, selectedIds, onToggleCollap
                 label={t('action.menu')}
                 title={t('action.menu')}
                 tabIndex={-1}
+                active={menuOpen}
                 onClick={(event) => {
                   event.stopPropagation();
                   onMenu({ type: 'topic', section, group, anchor: event.currentTarget });
@@ -434,7 +437,7 @@ function SectionHeader({ section, group, selectMode, selectedIds, onToggleCollap
   );
 }
 
-const Section = React.memo(function Section({ section, group, schedules, selectMode, selectedIds, query, revealed, highlighted, locatedId = null, onToggleReveal, onOpenSession, onToggleSelection, onMenu, onArchive, onPin, onRenameSession, onHint, onHintEnd, onToggleWorkspaceCollapse, onToggleTopicCollapse, onSelectMany, onFilter, onNewSessionInTopic, onDropSessions, onRename, onDropOnRow, reorder, focusing = false, collapseDelay = 0 }) {
+const Section = React.memo(function Section({ section, group, schedules, selectMode, selectedIds, query, revealed, highlighted, locatedId = null, menuOpen = false, menuSessionId = null, onToggleReveal, onOpenSession, onToggleSelection, onMenu, onArchive, onPin, onRenameSession, onHint, onHintEnd, onToggleWorkspaceCollapse, onToggleTopicCollapse, onSelectMany, onFilter, onNewSessionInTopic, onDropSessions, onRename, onDropOnRow, reorder, focusing = false, collapseDelay = 0 }) {
   // Selecting is about existing records; hide the provisional New Session placeholder while
   // the batch toolbar is active instead of offering a checkbox that cannot do anything.
   const rows = selectMode ? section.rows.filter((row) => !row.blank) : section.rows;
@@ -479,6 +482,7 @@ const Section = React.memo(function Section({ section, group, schedules, selectM
           selected={selectedIds.has(row.id)}
           // The ⋯ menu's "locate" mark: at most one row per build, so the memo still skips the rest.
           located={row.id === locatedId}
+          menuOpen={row.id === menuSessionId}
           onOpen={onOpenSession}
           onToggleSelect={onToggleSelection}
           onDragStart={onRowDragStart}
@@ -523,6 +527,7 @@ const Section = React.memo(function Section({ section, group, schedules, selectM
         selectableIds={scope.visible}
         hidden={scope.hidden.length}
         highlighted={highlighted}
+        menuOpen={menuOpen}
         onToggleCollapse={onToggleCollapse}
         onToggleSection={onToggleSection}
         onMenu={onMenu}
@@ -542,6 +547,12 @@ export function TopicTree({
   prefs,
   reveal,
   located,
+  /**
+   * The row/group whose ⋯ menu is open, as `{ type, id, workspaceId? }`. It is the menu's owner,
+   * not a selection: the row keeps its hover presentation while the pointer is on the surface,
+   * so the strip and the fill still say which record the commands belong to.
+   */
+  menuOwner = null,
   selection,
   schedules,
   onOpenSession,
@@ -567,6 +578,15 @@ export function TopicTree({
 }) {
   const selectedIds = React.useMemo(() => new Set(selection), [selection]);
   const selectMode = Boolean(prefs.selectMode);
+  /**
+   * The open menu's owner, split into the three keys the rows compare against. A session menu
+   * only reaches the section that actually holds the row (`menuSessionId`), so opening it does
+   * not hand every memoized section a new prop and rebuild the whole list.
+   */
+  const menuWorkspaceId = menuOwner?.type === 'workspace' ? menuOwner.id : null;
+  const menuTopicId = menuOwner?.type === 'topic' ? menuOwner.id : null;
+  const menuTopicWorkspaceId = menuOwner?.type === 'topic' ? menuOwner.workspaceId : null;
+  const menuSessionId = menuOwner?.type === 'session' ? menuOwner.id : null;
   /**
    * Buckets the user expanded past `REVEAL_LIMIT`.
    *
@@ -689,6 +709,7 @@ export function TopicTree({
               groupIds={groupIds}
               groupHidden={groupHidden}
               allSelected={groupIds.length > 0 && groupSelected === groupIds.length}
+              menuOpen={Boolean(menuWorkspaceId) && menuWorkspaceId === group.workspaceId}
               onToggleGroup={() => {
                 if (groupSelected === groupIds.length) onSelectMany(groupIds, false);
                 else onSelectMany(groupIds, true);
@@ -728,6 +749,8 @@ export function TopicTree({
                         revealed={revealedBuckets.has(sectionKey(group, section))}
                         highlighted={highlighted}
                         locatedId={located}
+                        menuOpen={Boolean(menuTopicId) && menuTopicId === section.id && menuTopicWorkspaceId === group.workspaceId}
+                        menuSessionId={menuSessionId && section.rows.some((row) => row.id === menuSessionId) ? menuSessionId : null}
                         focusing={focusSection}
                         collapseDelay={sectionDelay}
                         onToggleReveal={onToggleReveal}

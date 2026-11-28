@@ -38,6 +38,12 @@ export const SessionRow = React.memo(function SessionRow({
   selectMode = false,
   selected = false,
   located = false,
+  /**
+   * This row owns the open ⋯ menu. The pointer sits on that surface, not on the row, so the
+   * hover-only parts (time → strip, pin marker) would disappear exactly when the user needs to
+   * see which session the menu will act on; the class keeps the row presented until it closes.
+   */
+  menuOpen = false,
   now,
   onOpen,
   onToggleSelect,
@@ -161,6 +167,7 @@ export const SessionRow = React.memo(function SessionRow({
         row.running && 'is-running',
         selected && 'is-selected',
         located && 'is-located',
+        menuOpen && 'is-menu-open',
         dropBefore && 'is-dropbefore',
         dropAfter && 'is-dropafter',
       )}
@@ -284,6 +291,9 @@ export const SessionRow = React.memo(function SessionRow({
               title={t('session.rowMenu')}
               className="dts-row__act"
               tabIndex={-1}
+              // The pressed trigger is the "selected" half of the open state: the row keeps its
+              // fill, the strip stays visible, and this button stays lit until the menu closes.
+              active={menuOpen}
               onClick={(event) => onMenu({ type: 'session', row, anchor: event.currentTarget })}
             >
               <Icon name="ellipsis" />
