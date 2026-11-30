@@ -10,6 +10,7 @@ import * as React from 'react';
 import { createPortal } from 'react-dom';
 import { observeComposerSlot, resolveComposerWorkspace } from './composer.js';
 import { observeWorkspaceRegion, readNativeWorkspaceExpansion, setRegionCovered, setRegionInert, watchRegionModals } from './geometry.js';
+import { bindQuietBars, bindWheelChain } from './scroll-chain.js';
 import { buildTree, buildWorkspaceList, withWorkspaceCounts, DEFAULT_TOPIC_ID, locateSessionPlan, mainSessionId, moveWithin, orderByManual, pendingStatusLabel, promoteSessionOrder, pruneSelectionForSection, samePath, selectableIds, topicLabel, topicOfSession, ungroupedSessionIds, UNGROUPED_WORKSPACE_ID, workspaceSessionIds } from './model.js';
 import { createPanelStore } from './store.js';
 import { beginReorder, currentDrag, endDrag, readDragPayload, reorderVerdict, sessionReorderVerdict, writeReorderPayload } from './dnd.js';
@@ -216,6 +217,8 @@ export function OverlayPanel({ actions, schedules }) {
   const locateRef = React.useRef({ frame: null, timer: null });
   /** The panel root. Scrolling resolves rows inside this instance, not the first one in the page. */
   const overlayRef = React.useRef(null);
+  /** The panel's only scroll seat; the wheel chain and the native scrollbar both refer to it. */
+  const scrollRef = React.useRef(null);
   /** Transient drag source while a workspace/topic is dragged; never persisted. */
   const [dragging, setDragging] = React.useState(null);
   const tipRef = React.useRef(null);
@@ -522,6 +525,35 @@ export function OverlayPanel({ actions, schedules }) {
       setRegionCovered(region, false);
     };
   }, [geom.visible, geom.regionEl, state.ready, state.reachable]);
+
+  /**
+   * Joins the panel and the sidebar viewport into one wheel chain, and applies the shell's
+   * pointer-away scrollbar rule to the panel's bar.
+   *
+   * The shell's own hand-off (`scroll-handoff.ts`) only sees wheel events over its viewport, and
+   * its section scroller is the native list hidden behind the panel — left alone, a wheel over
+   * the panel's header or the navigation does nothing visible once the viewport ends. The cover
+   * already extends over the native list's scrollbar (see `visibleRect`), so the panel's bar is
+   * the single one on the seat; this effect makes the two visible regions scroll as one chain.
+   */
+  React.useEffect(() => {
+    if (!geom.visible || !state.ready || !state.reachable) return undefined;
+    const overlay = overlayRef.current;
+    const scroller = scrollRef.current;
+    const panel = typeof overlay?.querySelector === 'function' ? overlay.querySelector('.dts-panel') : null;
+    const viewport = geom.viewportEl ?? null;
+    const column = geom.sidebarCol ?? null;
+    if (!overlay || !column) return undefined;
+    // The bar's pointer rule only needs the column; the wheel chain needs both scroll seats.
+    const stopWheel = panel && scroller && viewport
+      ? bindWheelChain({ overlay, panel, scroller, viewport, column, regionEl: geom.regionEl ?? null })
+      : () => {};
+    const stopQuiet = bindQuietBars({ overlay, column });
+    return () => {
+      stopWheel();
+      stopQuiet();
+    };
+  }, [geom.visible, geom.viewportEl, geom.sidebarCol, geom.regionEl, state.ready, state.reachable]);
 
   const prefs = state.prefs;
   const list = sessionSnapshot ?? { ids: [], byId: {} };
@@ -2671,7 +2703,7 @@ export function OverlayPanel({ actions, schedules }) {
           </div>
         ) : null}
 
-        <div className="dts-scroll">
+        <div className="dts-scroll" ref={scrollRef}>
           <TopicTree
             tree={tree}
             prefs={prefs}

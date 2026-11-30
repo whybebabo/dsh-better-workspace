@@ -146,8 +146,14 @@ function findScrollViewport(region, frame) {
  * extends from the section's top down to the viewport's bottom (and no farther than the
  * clipping ancestors above it). Without a viewport the current intersection is the whole answer,
  * which keeps a composition that has no host scroller covering exactly the section it owns.
+ *
+ * Horizontally, the cover also has to reach the viewport's right edge. The native browser outsets
+ * its list seat to the right so its scrollbar sits 2px from the sidebar edge, outside the region
+ * box; covering only the region left that stock bar visible next to the panel's own. The column
+ * and overlay layer bound the extension (the wrappers between the region and the viewport do not
+ * clip horizontally).
  */
-function visibleRect(layer, frame, region) {
+function visibleRect(layer, frame, region, sidebarCol, viewport) {
   const layerRect = layer.getBoundingClientRect();
   let rect = overlap(region.getBoundingClientRect(), layerRect);
   for (let node = region.parentElement; node; node = node.parentElement) {
@@ -158,7 +164,6 @@ function visibleRect(layer, frame, region) {
     if (node === frame || node === document.documentElement) break;
   }
 
-  const viewport = findScrollViewport(region, frame);
   if (!viewport) return rect;
   let bottom = Math.min(viewport.getBoundingClientRect().bottom, layerRect.bottom);
   // Ancestors at or above the viewport are the ones that can clip it (the frame's own box, a
@@ -168,6 +173,17 @@ function visibleRect(layer, frame, region) {
     if (ancestorRect.width > 0 && ancestorRect.height > 0) bottom = Math.min(bottom, ancestorRect.bottom);
     if (node === frame || node === document.documentElement) break;
   }
+
+  // The native workspace list's scrollbar is not inside the region box: the browser root outsets
+  // its list seat by `calc(2px - inline padding)` on the right so the bar lands 2px from the
+  // sidebar edge. The cover therefore ends to the right of the region, at the sidebar viewport's
+  // own edge, or the stock bar stays visible beside the panel's bar. The column and the overlay
+  // layer bound it; the content-sized wrappers between the region and the viewport do not clip
+  // horizontally (their overflow is visible), so they are not intersected here.
+  let right = Math.min(viewport.getBoundingClientRect().right, layerRect.right);
+  if (sidebarCol) right = Math.min(right, sidebarCol.getBoundingClientRect().right);
+  if (right > rect.right) rect = { ...rect, right, width: right - rect.left };
+
   if (bottom <= rect.top) return rect;
   return { ...rect, bottom, height: bottom - rect.top };
 }
@@ -200,11 +216,12 @@ export function readNativeWorkspaceExpansion(regionEl) {
 
 // The panel covers the region itself (section header included), not the whole column: the
 // region already carries the sidebar's side padding, so its box is the exact horizontal seat
-// the stock browser occupied. Vertically the cover fills the scroll viewport below that seat;
-// `visibleRect` explains why the content-sized section box cannot cap it.
-function measure(layer, frame, region) {
+// the stock browser occupied. Horizontally the cover extends to the sidebar scroll viewport's
+// right edge (the native list's scrollbar lives in the browser root's 6px outset margin);
+// vertically it fills the scroll viewport below that seat. `visibleRect` explains both.
+function measure(layer, frame, region, sidebarCol, viewport) {
   const layerRect = layer.getBoundingClientRect();
-  const rect = visibleRect(layer, frame, region);
+  const rect = visibleRect(layer, frame, region, sidebarCol, viewport);
   return {
     left: Math.round(rect.left - layerRect.left),
     top: Math.round(rect.top - layerRect.top),
@@ -235,37 +252,46 @@ export function observeWorkspaceRegion(onChange) {
    */
   let regionSeq = 0;
   let lastRegionEl = null;
+  /**
+   * Scroll viewport identity. The cover's right and bottom edges and the scroll-chain binding
+   * hang off this element; a host rebuild that replaces it without moving the region would
+   * otherwise leave the listeners on a detached node. Same trick as the region: only identity
+   * changes bump the sequence, so the key stays stable otherwise.
+   */
+  let viewportSeq = 0;
+  let lastViewportEl = null;
 
   const state = () => {
     const roots = queryFrameRoots();
     if (!roots) {
-      return { visible: false, rect: null, reason: 'no-overlay', regionEl: null, treeEl: null, sidebarCol: null, frameEl: null, layerEl: null };
+      return { visible: false, rect: null, reason: 'no-overlay', regionEl: null, treeEl: null, viewportEl: null, sidebarCol: null, frameEl: null, layerEl: null };
     }
     const { layer, frame } = roots;
     if (typeof window !== 'undefined' && window.innerWidth < NARROW_VIEWPORT) {
-      return { visible: false, rect: null, reason: 'narrow-viewport', regionEl: null, treeEl: null, sidebarCol: null, frameEl: frame, layerEl: layer };
+      return { visible: false, rect: null, reason: 'narrow-viewport', regionEl: null, treeEl: null, viewportEl: null, sidebarCol: null, frameEl: frame, layerEl: layer };
     }
     if (frame.hasAttribute('data-sidebar-collapsed')) {
-      return { visible: false, rect: null, reason: 'rail', regionEl: null, treeEl: null, sidebarCol: null, frameEl: frame, layerEl: layer };
+      return { visible: false, rect: null, reason: 'rail', regionEl: null, treeEl: null, viewportEl: null, sidebarCol: null, frameEl: frame, layerEl: layer };
     }
     const sidebarCol = findSidebarColumn(frame, layer);
     if (!sidebarCol || isHiddenOrZero(sidebarCol)) {
       // 列本身也要留着观察:宿主把工作区整块替换时,新节点就长在这一列里。
-      return { visible: false, rect: null, reason: 'no-column', regionEl: null, treeEl: null, sidebarCol, frameEl: frame, layerEl: layer };
+      return { visible: false, rect: null, reason: 'no-column', regionEl: null, treeEl: null, viewportEl: null, sidebarCol, frameEl: frame, layerEl: layer };
     }
     const found = findRegionRoot(sidebarCol);
     if (!found) {
-      return { visible: false, rect: null, reason: 'no-region', regionEl: null, treeEl: null, sidebarCol, frameEl: frame, layerEl: layer };
+      return { visible: false, rect: null, reason: 'no-region', regionEl: null, treeEl: null, viewportEl: null, sidebarCol, frameEl: frame, layerEl: layer };
     }
     const { region, tree } = found;
-    const rect = measure(layer, frame, region);
+    const viewport = findScrollViewport(region, frame);
+    const rect = measure(layer, frame, region, sidebarCol, viewport);
     // The cover now extends to the scroll viewport, so its height is no longer the native
     // section's height. Keep the original sliver guard on the section itself: a 30px stub is
     // not a usable workspace seat even when the viewport below it is tall.
     if (rect.width < MIN_REGION_WIDTH || rect.height < 64 || region.getBoundingClientRect().height < 64) {
-      return { visible: false, rect: null, reason: 'too-small', regionEl: region, treeEl: tree, sidebarCol, frameEl: frame, layerEl: layer };
+      return { visible: false, rect: null, reason: 'too-small', regionEl: region, treeEl: tree, viewportEl: viewport, sidebarCol, frameEl: frame, layerEl: layer };
     }
-    return { visible: true, rect, reason: 'ok', regionEl: region, treeEl: tree, sidebarCol, frameEl: frame, layerEl: layer };
+    return { visible: true, rect, reason: 'ok', regionEl: region, treeEl: tree, viewportEl: viewport, sidebarCol, frameEl: frame, layerEl: layer };
   };
 
   /**
@@ -347,7 +373,11 @@ export function observeWorkspaceRegion(onChange) {
       lastRegionEl = next.regionEl;
       regionSeq += 1;
     }
-    const key = JSON.stringify({ visible: next.visible, rect: next.rect, reason: next.reason, region: regionSeq });
+    if (next.viewportEl && next.viewportEl !== lastViewportEl) {
+      lastViewportEl = next.viewportEl;
+      viewportSeq += 1;
+    }
+    const key = JSON.stringify({ visible: next.visible, rect: next.rect, reason: next.reason, region: regionSeq, viewport: viewportSeq });
     if (key === last) return;
     last = key;
     onChange(next);
@@ -417,7 +447,9 @@ export function observeWorkspaceRegion(onChange) {
   current = state();
   lastRegionEl = current.regionEl;
   if (lastRegionEl) regionSeq = 1;
-  last = JSON.stringify({ visible: current.visible, rect: current.rect, reason: current.reason, region: regionSeq });
+  lastViewportEl = current.viewportEl;
+  if (lastViewportEl) viewportSeq = 1;
+  last = JSON.stringify({ visible: current.visible, rect: current.rect, reason: current.reason, region: regionSeq, viewport: viewportSeq });
   sync();
   onChange(current);
 
@@ -452,7 +484,7 @@ export function observeWorkspaceRegion(onChange) {
  */
 export function setRegionInert(regionEl, inert) {
   if (!regionEl) return;
-  if (inert && regionEl.querySelector('[aria-modal="true"]')) return;
+  if (inert && regionHasModal(regionEl)) return;
   if (inert) {
     regionEl.setAttribute('inert', '');
     regionEl.setAttribute('aria-hidden', 'true');
@@ -477,11 +509,20 @@ export function setRegionCovered(regionEl, covered) {
 /**
  * Reports whether a modal is currently rendered inside the covered region, so the caller can
  * stop inerting while the native rename / add-workspace dialog is open (those portal into the
- * sidebar rather than to `body`).
+ * sidebar rather than to `body`). Also used by the wheel chain to keep a native dialog's own
+ * scrolling out of the panel hand-off.
+ */
+export function regionHasModal(regionEl) {
+  if (!regionEl || typeof regionEl.querySelector !== 'function') return false;
+  return Boolean(regionEl.querySelector('[aria-modal="true"], [role="dialog"]'));
+}
+
+/**
+ * Watches the region for a native dialog appearing or closing.
  */
 export function watchRegionModals(regionEl, onChange) {
   if (!regionEl || typeof MutationObserver === 'undefined') return () => {};
-  const read = () => Boolean(regionEl.querySelector('[aria-modal="true"], [role="dialog"]'));
+  const read = () => regionHasModal(regionEl);
   let last = read();
   onChange?.(last);
   const observer = new MutationObserver(() => {

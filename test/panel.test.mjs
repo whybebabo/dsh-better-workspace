@@ -502,6 +502,7 @@ test('the bundle mounts over the workspace region and inert the native list', as
   assert.equal(overlay.dataset.reason, 'ok');
   assert.equal(overlay.style.width, '272px', 'it covers the region width');
   assert.equal(overlay.style.top, '200px', 'it starts at the region top');
+  assert.equal(overlay.getAttribute('data-dts-bars'), 'quiet', 'the panel bar starts as a pointer affordance');
   assert.equal(document.querySelector('[class*="_regionArea"]').hasAttribute('inert'), true);
   assert.equal(document.querySelector('[class*="_regionArea"]').getAttribute('aria-hidden'), 'true');
   assert.ok(find('.dts-row--topic', '设计'));
@@ -587,6 +588,10 @@ test('the cover fills the sidebar viewport when the native section is shorter th
   assert.ok(overlay, 'the panel still covers the region');
   assert.equal(overlay.style.top, '200px', 'it still starts at the workspace header');
   assert.equal(overlay.style.height, '650px', 'it fills the viewport down to the footer, not the short native section');
+  assert.equal(overlay.style.width, '280px', 'and its right edge reaches the sidebar viewport so the native list bar is covered');
+
+  const seat = find('.dts-scroll');
+  assert.ok(seat, 'the panel keeps its own scroll seat at the stock bar position');
 });
 
 test('a native dialog rendered inside the covered region hands the region back until it closes', async () => {

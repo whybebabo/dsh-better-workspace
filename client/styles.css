@@ -318,14 +318,52 @@ html[data-platform='darwin'] [data-dts-covered] {
 }
 
 /* ---------- tree ---------- */
+/* The single scroll seat of the panel, drawn where the stock workspace list's own seat was.
+ *
+ * The bar itself is the host's global scrollbar skin (ui-theme `scrollbar.css`: a 5px WebKit bar
+ * with a rounded thumb). Declaring `scrollbar-width` or `scrollbar-color` here would make
+ * Chromium drop every `::-webkit-scrollbar*` rule for this element and fall back to the UA thin
+ * bar — that is what made the plugin's bar look different from the stock one. So the geometry
+ * and the colour pair are the only things declared: the sidebar shell rebinds the thumb pair to
+ * l2 because the sidebar is an elevated surface, and the panel is a sibling of that column (not
+ * a descendant), so it rebinds the same pair for itself.
+ *
+ * The native browser root outsets its list seat by `calc(2px - inline padding)` on the right, so
+ * the stock bar sits 2px from the sidebar edge and its rows return to the sidebar's inline
+ * padding. The cover now extends to that same edge (`visibleRect`), and this seat matches the
+ * stock insets: the gutter is reserved (`scrollbar-gutter: stable`, like the native list) and the
+ * padding-right carries the rest of the 6px so rows end on the native row edge. */
 .dts-scroll {
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2, var(--dsw-alias-scrollbar-bg-l1, #e5e5e5));
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2, var(--dsw-alias-scrollbar-hover-l1, #d4d4d4));
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 0 4px 16px;
-  scrollbar-width: thin;
-  scrollbar-color: var(--dsw-alias-scrollbar-bg-l1, #e5e5e5) transparent;
+  scrollbar-gutter: stable;
+  padding: 0 max(0px, calc(6px - var(--dsh-scrollbar-width, 5px))) 16px 4px;
+  /* The boundary step is handed to the sidebar viewport by `scroll-chain.js`; letting the engine
+     chain past the end as well would scroll the conversation under the pointer. */
+  overscroll-behavior: contain;
+}
+
+/* The shell's pointer-away rule (`SidebarRoot.module.css` `.quietBars` + SidebarRoot.tsx's
+   linger), mirrored by `scroll-chain.js` because the panel is outside that column. Rebinding the
+   thumb to `transparent` keeps the reserved gutter, so revealing the bar never shifts a row. */
+.dts-overlay[data-dts-bars='quiet'] .dts-scroll {
+  --dsh-scrollbar-thumb: transparent;
+  --dsh-scrollbar-thumb-hover: transparent;
+}
+
+/* The native workspace list under the panel is inert and its bar is behind the opaque cover, but
+   it lives in the browser root's 6px outset margin; a translucent theme would let a second bar
+   show through beside the panel's. Draw nothing for it while the panel owns the region. */
+[data-dts-covered][inert] [data-sidebar-list-area] {
+  scrollbar-width: none;
+}
+
+[data-dts-covered][inert] [data-sidebar-list-area]::-webkit-scrollbar {
+  display: none;
 }
 
 .dts-tree {
