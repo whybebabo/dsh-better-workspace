@@ -60,10 +60,10 @@ dsh plugin --profile desktop add @whybebabo/dsh-better-workspace
 不经过 npm，直接从仓库安装某个发布版本：
 
 ```bash
-dsh plugin --profile web add github:whybebabo/dsh-better-workspace#v0.2.1
+dsh plugin --profile web add github:whybebabo/dsh-better-workspace#v0.2.2
 ```
 
-把 `#v0.2.1` 换成你要的 tag。这条路径同样需要 Git 与 pnpm，也不需要克隆仓库。
+把 `#v0.2.2` 换成你要的 tag。这条路径同样需要 Git 与 pnpm，也不需要克隆仓库。
 
 ### 从源码安装
 
@@ -296,7 +296,7 @@ DSH 不提供删除会话的宿主命令，插件自行实现，规则是"宁可
 npm install
 npm run build     # esbuild -> lib/client.js（window.__ModuleLoader__.load 壳，外部化 react/react-dom/宿主 primitives）
 npm run check     # 真正加载 lib/*.js 的模块图并核对产物注册 id（不是 node --check）
-npm test          # 419 项（1 项按宿主能力跳过）
+npm test          # 435 项（1 项按宿主能力跳过）
 ```
 
 `client/` 是源码，`lib/client.js` 是产物（已随包发布，勿手改）。测试里的 `react`/`react-dom`/`jsdom` 只是**开发依赖**：产物运行时 `require('react')` 用的是宿主已加载的实例（与 DSH 0.2.1 同为 React 18.3.1），不会打包第二份 React。
@@ -330,10 +330,10 @@ cordis.patch.yml  profile 插桩（enabled / enableDelete 开关）
 npm run build          # 先构建，包里的 lib/client.js 是产物
 npm pack --dry-run     # 确认文件清单
 npm publish            # 发布到 npm
-git tag v0.2.1 && git push --tags
+git tag v0.2.2 && git push --tags
 ```
 
-打 tag 之后 `dsh plugin add github:whybebabo/dsh-better-workspace#v0.2.1` 这条路径才可用；两者互不影响，同版本号建议一起发布。
+打 tag 之后 `dsh plugin add github:whybebabo/dsh-better-workspace#v0.2.2` 这条路径才可用；两者互不影响，同版本号建议一起发布。
 
 ## 已知边界
 

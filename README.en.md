@@ -60,10 +60,10 @@ dsh plugin --profile desktop add @whybebabo/dsh-better-workspace
 Install a tagged release straight from the repository, without npm:
 
 ```bash
-dsh plugin --profile web add github:whybebabo/dsh-better-workspace#v0.2.1
+dsh plugin --profile web add github:whybebabo/dsh-better-workspace#v0.2.2
 ```
 
-Replace `#v0.2.1` with the tag you want. This path also needs Git and pnpm, and still needs no clone.
+Replace `#v0.2.2` with the tag you want. This path also needs Git and pnpm, and still needs no clone.
 
 ### From source
 
@@ -296,7 +296,7 @@ Both switches are configuration only and need no rebuild. Deleting the sidecar d
 npm install
 npm run build     # esbuild -> lib/client.js (window.__ModuleLoader__.load shell; externalizes react/react-dom/host primitives)
 npm run check     # loads lib/*.js as a real module graph and checks the bundle's registration id (not node --check)
-npm test          # 419 tests (1 skipped when the host lacks a capability)
+npm test          # 435 tests (1 skipped when the host lacks a capability)
 ```
 
 `client/` is the source; `lib/client.js` is the artifact (shipped in the package, do not edit by hand). `react`/`react-dom`/`jsdom` in the test setup are **dev dependencies only**: at runtime `require('react')` resolves to the instance the host already loaded (React 18.3.1, same as DSH 0.2.1), so a second React is never bundled.
@@ -330,10 +330,10 @@ The shipped `lib/client.js` must register with `__ModuleLoader__` under the **pa
 npm run build          # build first: lib/client.js in the package is an artifact
 npm pack --dry-run     # inspect the file list
 npm publish            # publish to npm
-git tag v0.2.1 && git push --tags
+git tag v0.2.2 && git push --tags
 ```
 
-The `github:...#v0.2.1` install path only works once a tag exists; the two are independent, but publish them with the same version.
+The `github:...#v0.2.2` install path only works once a tag exists; the two are independent, but publish them with the same version.
 
 ## Known limits
 
