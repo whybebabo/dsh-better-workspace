@@ -163,6 +163,32 @@ function relativeKey(updatedAt) {
   return Number.isFinite(updatedAt) ? -updatedAt : 0;
 }
 
+/**
+ * The durable label prefix of a side conversation ("侧边对话").
+ *
+ * dsh-better-sidebar and dsh-sidechain both pin this prefix on the child session's title and
+ * filter their own thread lists by it. Reading the same convention is what lets this panel
+ * recognize a side thread without depending on either plugin: the thread itself is an ordinary
+ * hidden child (`origin: 'subagent'`) whose title carries the prefix.
+ */
+export const SIDE_THREAD_PREFIX = 'Side: ';
+
+/**
+ * Whether a session summary is a side conversation: a hidden child carrying the shared label.
+ *
+ * The fork filing reads this predicate to tell a side thread from a plain subagent (a Task
+ * child, whose title is its own), so a thread's saved conversation inherits its owner's group
+ * while an unrelated hidden child keeps the old "never filed" rule.
+ *
+ * @param {object|null|undefined} session - a `list.byId` entry
+ * @returns {boolean}
+ */
+export function isSideThread(session) {
+  return Boolean(session)
+    && session.origin === 'subagent'
+    && String(session.displayTitle ?? '').startsWith(SIDE_THREAD_PREFIX);
+}
+
 const PENDING_KINDS = new Set(['approval', 'plan-review', 'question']);
 const PENDING_LABEL_KEYS = {
   approval: ['session.state.waitingApproval', 'session.state.compactApproval'],
@@ -207,6 +233,32 @@ function aggregateStatus(rows) {
     if (row.running) ongoing = true;
   }
   return { state: done ? 'done' : ongoing ? 'ongoing' : null, kind: null };
+}
+
+/**
+ * The conversation a hidden child ultimately belongs to.
+ *
+ * A subagent has no workspace and no group of its own, so anything asked on its behalf — filing
+ * a fork made from it, or deriving the group it would render in — has to be answered by the
+ * first real conversation above it. Walks the `parentId` chain over subagent ancestors, with a
+ * cycle guard; returns null when the chain leaves the known list or never reaches a real row.
+ *
+ * @param {object} input
+ * @param {string} input.id - the child session id
+ * @param {object} input.byId - session summary map (`list.byId`)
+ * @returns {string|null} the owning conversation id
+ */
+export function sideThreadOwner({ id, byId }) {
+  const seen = new Set([id]);
+  let parentId = byId?.[id]?.parentId;
+  while (parentId !== undefined && !seen.has(parentId)) {
+    seen.add(parentId);
+    const parent = byId?.[parentId];
+    if (!parent) return null;
+    if (parent.origin !== 'subagent') return parentId;
+    parentId = parent.parentId;
+  }
+  return null;
 }
 
 /**

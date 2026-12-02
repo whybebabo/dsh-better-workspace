@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildTree, buildWorkspaceList, buildWorkspaceOptions, withWorkspaceCounts, locateSessionPlan, mainSessionId, basename, samePath, moveWithin, orderByManual, promoteSessionOrder, REVEAL_LIMIT, SEARCH_RESULT_LIMIT, topicOfSession, ungroupedSessionIds, workspaceSessionIds, DEFAULT_TOPIC_ID, UNGROUPED_WORKSPACE_ID } from '../client/model.js';
+import { buildTree, buildWorkspaceList, buildWorkspaceOptions, withWorkspaceCounts, locateSessionPlan, mainSessionId, basename, samePath, moveWithin, orderByManual, promoteSessionOrder, REVEAL_LIMIT, SEARCH_RESULT_LIMIT, isSideThread, sideThreadOwner, topicOfSession, ungroupedSessionIds, workspaceSessionIds, DEFAULT_TOPIC_ID, UNGROUPED_WORKSPACE_ID } from '../client/model.js';
 import { setLanguage } from '../client/i18n.js';
 
 const WS_A = 'ws_a';
@@ -788,6 +788,34 @@ test('topicOfSession is the one derivation: explicit wins, stale falls to defaul
     'a stale assignment falls to the default group instead of a missing topic',
   );
   assert.equal(topicOfSession({ id: 'ses_unknown', byId, assignments, topicIds: known }), DEFAULT_TOPIC_ID);
+});
+
+test('sideThreadOwner walks past hidden ancestors and stops at the first real conversation', () => {
+  const byId = {
+    ses_owner: { id: 'ses_owner' },
+    ses_thread: { id: 'ses_thread', origin: 'subagent', parentId: 'ses_owner' },
+    ses_nested: { id: 'ses_nested', origin: 'subagent', parentId: 'ses_thread' },
+    ses_saved: { id: 'ses_saved', parentId: 'ses_thread' },
+    ses_orphan: { id: 'ses_orphan', origin: 'subagent', parentId: 'ses_gone' },
+    ses_loop_a: { id: 'ses_loop_a', origin: 'subagent', parentId: 'ses_loop_b' },
+    ses_loop_b: { id: 'ses_loop_b', origin: 'subagent', parentId: 'ses_loop_a' },
+  };
+  assert.equal(sideThreadOwner({ id: 'ses_thread', byId }), 'ses_owner');
+  assert.equal(sideThreadOwner({ id: 'ses_saved', byId }), 'ses_owner', 'a saved thread is placed by its owner');
+  assert.equal(sideThreadOwner({ id: 'ses_nested', byId }), 'ses_owner', 'nested threads keep walking');
+  assert.equal(sideThreadOwner({ id: 'ses_orphan', byId }), null, 'an unknown parent cannot place anything');
+  assert.equal(sideThreadOwner({ id: 'ses_loop_a', byId }), null, 'a cycle terminates instead of spinning');
+  assert.equal(sideThreadOwner({ id: 'ses_unknown', byId }), null);
+  assert.equal(sideThreadOwner({ id: 'ses_owner', byId }), null, 'a top-level conversation owns itself');
+});
+
+test('isSideThread recognizes only the shared side-thread label, never a plain subagent', () => {
+  assert.equal(isSideThread({ id: 'a', origin: 'subagent', displayTitle: 'Side: 看看这个' }), true);
+  assert.equal(isSideThread({ id: 'b', origin: 'subagent', displayTitle: 'Side: New thread' }), true);
+  assert.equal(isSideThread({ id: 'c', origin: 'subagent', displayTitle: '子智能体' }), false);
+  assert.equal(isSideThread({ id: 'd', displayTitle: 'Side: 看起来像但不是线程' }), false);
+  assert.equal(isSideThread({ id: 'e', origin: 'subagent' }), false);
+  assert.equal(isSideThread(null), false);
 });
 
 test('the workspace option count includes cwd-matched stragglers', () => {

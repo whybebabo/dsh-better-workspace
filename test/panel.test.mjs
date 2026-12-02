@@ -982,7 +982,10 @@ test('a branch made from a message of a default-group session needs no write', a
   assert.equal(calls.some((call) => call.url.endsWith('/assign')), false, 'an unfiled child already renders in the default group');
 });
 
-test('a fork of a subagent is never filed', async () => {
+test('a fork of a hidden child with no owning conversation is never filed', async () => {
+  // A subagent that is not a side conversation (a Task child, or a synopsis whose parent the
+  // list does not carry) keeps the old rule: nothing promises such a child is a conversation the
+  // user can see, so no group is invented for it. The side-conversation case has its own test.
   responseOverrides[`${API}/state`] = stateResult;
   responseOverrides[`${API}/assign`] = () => ({ ok: true, result: { revision: 6, result: { changed: 1 } } });
   await mount();
@@ -996,6 +999,69 @@ test('a fork of a subagent is never filed', async () => {
 
   assert.equal(calls.some((call) => call.url.endsWith('/assign')), false, 'subagents are filtered out of the tree');
 });
+
+test('a side conversation saved as a main conversation joins its conversation group', async () => {
+  // dsh-better-sidebar's "保存为主对话" calls exactly this host command on the thread id. The
+  // thread is a hidden child, so the panel reads the source/child pair from the observed fork and
+  // places the new conversation in the group of the conversation that owns the thread.
+  responseOverrides[`${API}/state`] = stateResult;
+  responseOverrides[`${API}/assign`] = () => ({ ok: true, result: { revision: 6, result: { changed: 1 } } });
+  forkHostChildId = 'ses_promoted';
+  await mount();
+  const before = sessionSource.getSnapshot();
+  const thread = {
+    id: 'ses_thread',
+    displayTitle: 'Side: 先看看缓存',
+    cwd: 'D:/work/one',
+    updatedAt: Date.now(),
+    blank: false,
+    origin: 'subagent',
+    parentId: 'ses_0',
+    running: true,
+  };
+  await act(async () => {
+    sessionSource.set({ ...before, ids: [thread.id, ...before.ids], byId: { ...before.byId, [thread.id]: thread } });
+  });
+  await tick();
+  await act(async () => {
+    await hostSessions.fork({ sessionId: 'ses_thread', increaseTitle: true });
+  });
+  await tick();
+
+  const assign = calls.find((call) => call.url.endsWith('/assign'));
+  assert.ok(assign, 'the saved conversation is filed instead of landing in the default bucket');
+  assert.equal(assign.body.workspaceId, WORKSPACE);
+  assert.deepEqual(assign.body.sessionIds, ['ses_promoted']);
+  assert.equal(assign.body.topicId, TOPIC, 'it joins the group of the conversation that owns the thread');
+});
+
+test('a side conversation saved from a default-group conversation needs no write', async () => {
+  responseOverrides[`${API}/state`] = stateResult;
+  responseOverrides[`${API}/assign`] = () => ({ ok: true, result: { revision: 6, result: { changed: 1 } } });
+  forkHostChildId = 'ses_promoted_default';
+  await mount();
+  const before = sessionSource.getSnapshot();
+  const thread = {
+    id: 'ses_thread_default',
+    displayTitle: 'Side: 随便聊聊',
+    cwd: 'D:/work/one',
+    updatedAt: Date.now(),
+    blank: false,
+    origin: 'subagent',
+    parentId: 'ses_1',
+  };
+  await act(async () => {
+    sessionSource.set({ ...before, ids: [thread.id, ...before.ids], byId: { ...before.byId, [thread.id]: thread } });
+  });
+  await tick();
+  await act(async () => {
+    await hostSessions.fork({ sessionId: 'ses_thread_default', increaseTitle: true });
+  });
+  await tick();
+
+  assert.equal(calls.some((call) => call.url.endsWith('/assign')), false, 'an unfiled conversation already renders in the default group');
+});
+
 
 test('the row menu fork is filed once, even though the host fork is observed too', async () => {
   // A real host funnels `uiWorkspace.forkSession` through `sessions.fork`, so both the observed

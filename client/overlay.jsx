@@ -11,7 +11,7 @@ import { createPortal } from 'react-dom';
 import { observeComposerSlot, resolveComposerWorkspace } from './composer.js';
 import { observeWorkspaceRegion, readNativeWorkspaceExpansion, setRegionCovered, setRegionInert, watchRegionModals } from './geometry.js';
 import { bindQuietBars, bindWheelChain } from './scroll-chain.js';
-import { buildTree, buildWorkspaceList, withWorkspaceCounts, DEFAULT_TOPIC_ID, locateSessionPlan, mainSessionId, moveWithin, orderByManual, pendingStatusLabel, promoteSessionOrder, pruneSelectionForSection, samePath, selectableIds, topicLabel, topicOfSession, ungroupedSessionIds, UNGROUPED_WORKSPACE_ID, workspaceSessionIds } from './model.js';
+import { buildTree, buildWorkspaceList, withWorkspaceCounts, DEFAULT_TOPIC_ID, isSideThread, locateSessionPlan, mainSessionId, moveWithin, orderByManual, pendingStatusLabel, promoteSessionOrder, pruneSelectionForSection, samePath, selectableIds, sideThreadOwner, topicLabel, topicOfSession, ungroupedSessionIds, UNGROUPED_WORKSPACE_ID, workspaceSessionIds } from './model.js';
 import { createPanelStore } from './store.js';
 import { beginReorder, currentDrag, endDrag, readDragPayload, reorderVerdict, sessionReorderVerdict, writeReorderPayload } from './dnd.js';
 import { runSessionAction, mergeOutcomes, BATCH_LIMIT } from './batch.js';
@@ -723,8 +723,11 @@ export function OverlayPanel({ actions, schedules }) {
    *
    * A pair whose source cannot be resolved yet is kept rather than dropped: the fork resolves
    * before the workspace snapshot necessarily accounts for the source, and the next publish
-   * retries. Subagent children are filtered out of the tree, and a source in the default group
-   * needs no write, exactly like the row menu's own path.
+   * retries. A source in the default group needs no write, exactly like the row menu's own path.
+   * A source that is a SIDE CONVERSATION is the one hidden case with a rule of its own: the
+   * thread has no workspace of its own, so the conversation that owns it supplies the group —
+   * that is what makes "保存为主对话" land in the same folder as the conversation it came from
+   * instead of the default bucket.
    */
   React.useEffect(() => {
     const queue = forkQueueRef.current;
@@ -732,18 +735,27 @@ export function OverlayPanel({ actions, schedules }) {
     const byId = list.byId ?? {};
     const keep = [];
     for (const entry of queue) {
-      const workspace = options.find((option) => option.sessionIds.includes(entry.sourceId))
-        ?? options.find((option) => samePath(option.path, byId[entry.sourceId]?.cwd));
+      // A side conversation saved as a main conversation ("保存为主对话") forks a HIDDEN child: the
+      // thread sits in no workspace, so the conversation that owns it decides the group.
+      // `sideThreadOwner` walks over every subagent ancestor (a nested child must not dead-end)
+      // and answers null when the chain leaves the known list. Any other subagent source keeps
+      // the old rule — never filed — because nothing promises such a child is a conversation.
+      const source = byId[entry.sourceId];
+      const sideThread = isSideThread(source);
+      if (source?.origin === 'subagent' && !sideThread) continue;
+      const ownerId = sideThread ? sideThreadOwner({ id: entry.sourceId, byId }) : entry.sourceId;
+      if (!ownerId) continue;
+      const workspace = options.find((option) => option.sessionIds.includes(ownerId))
+        ?? options.find((option) => samePath(option.path, byId[ownerId]?.cwd));
       if (!workspace) {
         keep.push(entry);
         continue;
       }
-      if (byId[entry.sourceId]?.origin === 'subagent') continue;
       const assignments = store.assignmentsOf(workspace.workspaceId) ?? {};
       const known = new Set((store.topicsOf(workspace.workspaceId) ?? []).map((topic) => topic.id));
       // The same derivation the tree and the composer chip use, so a legacy fork that follows
       // its own source's chain hands its child the group it is actually rendered in.
-      const topicId = topicOfSession({ id: entry.sourceId, byId, assignments, topicIds: known });
+      const topicId = topicOfSession({ id: ownerId, byId, assignments, topicIds: known });
       fileForkedSession(entry.childId, workspace.workspaceId, topicId);
     }
     forkQueueRef.current = keep;
@@ -796,7 +808,11 @@ export function OverlayPanel({ actions, schedules }) {
     for (const id of fresh) {
       const child = byId[id];
       if (!child?.parentId || child.origin === 'subagent' || auto.busy.has(id)) continue;
-      const parentId = child.parentId;
+      // A child forked FROM a side conversation records the thread as its parent. That is the
+      // only hidden parent a promotion can have, so walking past it is the whole rule; every
+      // other parent keeps answering for its child, exactly as before.
+      const parentId = isSideThread(byId[child.parentId]) ? sideThreadOwner({ id, byId }) : child.parentId;
+      if (!parentId) continue;
       const workspace = options.find((option) => option.sessionIds.includes(parentId))
         ?? options.find((option) => samePath(option.path, byId[parentId]?.cwd));
       if (!workspace) continue;
