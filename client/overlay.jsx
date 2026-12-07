@@ -11,7 +11,7 @@ import { createPortal } from 'react-dom';
 import { observeComposerSlot, resolveComposerWorkspace } from './composer.js';
 import { observeWorkspaceRegion, readNativeWorkspaceExpansion, setRegionCovered, setRegionInert, watchRegionModals } from './geometry.js';
 import { bindQuietBars, bindWheelChain } from './scroll-chain.js';
-import { buildTree, buildWorkspaceList, withWorkspaceCounts, DEFAULT_TOPIC_ID, isSideThread, locateSessionPlan, mainSessionId, moveWithin, orderByManual, pendingStatusLabel, promoteSessionOrder, pruneSelectionForSection, samePath, selectableIds, sideThreadOwner, topicLabel, topicOfSession, ungroupedSessionIds, UNGROUPED_WORKSPACE_ID, workspaceSessionIds } from './model.js';
+import { buildTree, buildWorkspaceList, withWorkspaceCounts, DEFAULT_TOPIC_ID, isHiddenChild, isSideThread, locateSessionPlan, mainSessionId, moveWithin, orderByManual, pendingStatusLabel, promoteSessionOrder, pruneSelectionForSection, samePath, selectableIds, sideThreadOwner, topicLabel, topicOfSession, ungroupedSessionIds, UNGROUPED_WORKSPACE_ID, workspaceSessionIds } from './model.js';
 import { createPanelStore } from './store.js';
 import { beginReorder, currentDrag, endDrag, readDragPayload, reorderVerdict, sessionReorderVerdict, writeReorderPayload } from './dnd.js';
 import { runSessionAction, mergeOutcomes, BATCH_LIMIT } from './batch.js';
@@ -742,7 +742,7 @@ export function OverlayPanel({ actions, schedules }) {
       // the old rule — never filed — because nothing promises such a child is a conversation.
       const source = byId[entry.sourceId];
       const sideThread = isSideThread(source);
-      if (source?.origin === 'subagent' && !sideThread) continue;
+      if (isHiddenChild(source) && !sideThread) continue;
       const ownerId = sideThread ? sideThreadOwner({ id: entry.sourceId, byId }) : entry.sourceId;
       if (!ownerId) continue;
       const workspace = options.find((option) => option.sessionIds.includes(ownerId))
@@ -807,7 +807,7 @@ export function OverlayPanel({ actions, schedules }) {
     // armed-topic branch so an arm waiting for a blank cannot delay a fork's filing.
     for (const id of fresh) {
       const child = byId[id];
-      if (!child?.parentId || child.origin === 'subagent' || auto.busy.has(id)) continue;
+      if (!child?.parentId || isHiddenChild(child) || auto.busy.has(id)) continue;
       // A child forked FROM a side conversation records the thread as its parent. That is the
       // only hidden parent a promotion can have, so walking past it is the whole rule; every
       // other parent keeps answering for its child, exactly as before.
@@ -1255,7 +1255,14 @@ export function OverlayPanel({ actions, schedules }) {
     // `store` is the stable leaf, so this effect does not re-run on every render the way a
     // dependency on the render-local `setPrefs` closure would.
     if (promoted.changed) queuePromotion(promoted.sessionOrder);
-  }, [list, items, prefs.sessionOrder, store, queuePromotion]);
+    // `changed === false` means the computed order IS the persisted one. A queued order must then
+    // be dropped: it can only be older than what is already written (two sessions replying in
+    // parallel alternate the leader, so an order queued two publishes ago is stale by the time the
+    // gate's timer fires). React 19's scheduling made that overwrite reachable: the trailing
+    // commit landed with the previous leader and the fresher order — already equal to the stored
+    // one — never replaced it. Dropping the queue is free: nothing is left to write.
+    else discardPendingPromotion();
+  }, [list, items, prefs.sessionOrder, store, queuePromotion, discardPendingPromotion]);
 
   /** Stable handlers need stable leaves too: these read the store, never the render closure. */
   const toggleWorkspaceCollapse = (key) => store.toggleInList('collapsedWorkspaces', key);
@@ -1569,7 +1576,7 @@ export function OverlayPanel({ actions, schedules }) {
     const buckets = new Map(topics.map((topic) => [topic.id, []]));
     for (const id of allSessionIdsInWorkspace(workspaceId)) {
       const session = byId[id];
-      if (!session || session.origin === 'subagent') continue;
+      if (!session || isHiddenChild(session)) continue;
       // The same group the tree renders: a stale assignment and an unfiled fork resolve exactly
       // like they do in `buildTree`, so this picker cannot disagree with the rows behind it.
       const topicId = topicOfSession({ id, byId, assignments, topicIds: known });

@@ -17,6 +17,8 @@ function fixture({ topics = {}, assignments = {} } = {}) {
     ses_3: { id: 'ses_3', displayTitle: '登录问题', cwd: 'D:/work/alpha', updatedAt: 300 },
     ses_arch: { id: 'ses_arch', displayTitle: '归档会话', cwd: 'D:/work/alpha', updatedAt: 200 },
     ses_sub: { id: 'ses_sub', displayTitle: '子智能体', cwd: 'D:/work/alpha', updatedAt: 150, origin: 'subagent', parentId: 'ses_1' },
+    // 0.2.3 hidden children: a native side thread carries `origin: 'side'` (no title prefix).
+    ses_side: { id: 'ses_side', displayTitle: '侧边对话', cwd: 'D:/work/alpha', updatedAt: 160, origin: 'side', parentId: 'ses_1' },
     ses_blank: { id: 'ses_blank', displayTitle: '', cwd: 'D:/work/alpha', updatedAt: 140, blank: true },
     ses_9: { id: 'ses_9', displayTitle: 'Beta 会话', cwd: 'D:/work/beta', updatedAt: 900 },
   };
@@ -31,10 +33,11 @@ function fixture({ topics = {}, assignments = {} } = {}) {
 const flatten = (group) => group.sections.flatMap((section) => section.rows.map((row) => row.id));
 const sectionIds = (group) => group.sections.map((section) => `${section.kind}:${section.name ?? ''}`);
 
-test('mirrors native visibility: subagents and non-current blanks are hidden', () => {
+test('mirrors native visibility: hidden children (subagents and side threads) and non-current blanks are hidden', () => {
   const built = buildTree({ ...fixture(), prefs: {}, query: '' });
   const alpha = built.groups.find((group) => group.workspaceId === WS_A);
   assert.equal(flatten(alpha).includes('ses_sub'), false);
+  assert.equal(flatten(alpha).includes('ses_side'), false, 'a 0.2.3 side thread is a hidden child too');
   assert.equal(flatten(alpha).includes('ses_blank'), false);
   assert.equal(flatten(alpha).includes('ses_arch'), false, 'archived hidden by default');
   assert.equal(built.currentSessionId, 'ses_1');
@@ -794,27 +797,34 @@ test('sideThreadOwner walks past hidden ancestors and stops at the first real co
   const byId = {
     ses_owner: { id: 'ses_owner' },
     ses_thread: { id: 'ses_thread', origin: 'subagent', parentId: 'ses_owner' },
+    ses_native: { id: 'ses_native', origin: 'side', parentId: 'ses_owner' },
     ses_nested: { id: 'ses_nested', origin: 'subagent', parentId: 'ses_thread' },
+    ses_nested_side: { id: 'ses_nested_side', origin: 'side', parentId: 'ses_native' },
     ses_saved: { id: 'ses_saved', parentId: 'ses_thread' },
     ses_orphan: { id: 'ses_orphan', origin: 'subagent', parentId: 'ses_gone' },
     ses_loop_a: { id: 'ses_loop_a', origin: 'subagent', parentId: 'ses_loop_b' },
     ses_loop_b: { id: 'ses_loop_b', origin: 'subagent', parentId: 'ses_loop_a' },
   };
   assert.equal(sideThreadOwner({ id: 'ses_thread', byId }), 'ses_owner');
+  assert.equal(sideThreadOwner({ id: 'ses_native', byId }), 'ses_owner', 'a 0.2.3 side child walks past its own origin');
   assert.equal(sideThreadOwner({ id: 'ses_saved', byId }), 'ses_owner', 'a saved thread is placed by its owner');
   assert.equal(sideThreadOwner({ id: 'ses_nested', byId }), 'ses_owner', 'nested threads keep walking');
+  assert.equal(sideThreadOwner({ id: 'ses_nested_side', byId }), 'ses_owner', 'side threads nest like any child');
   assert.equal(sideThreadOwner({ id: 'ses_orphan', byId }), null, 'an unknown parent cannot place anything');
   assert.equal(sideThreadOwner({ id: 'ses_loop_a', byId }), null, 'a cycle terminates instead of spinning');
   assert.equal(sideThreadOwner({ id: 'ses_unknown', byId }), null);
   assert.equal(sideThreadOwner({ id: 'ses_owner', byId }), null, 'a top-level conversation owns itself');
 });
 
-test('isSideThread recognizes only the shared side-thread label, never a plain subagent', () => {
+test('isSideThread recognizes the shared side-thread label and the 0.2.3 side origin', () => {
   assert.equal(isSideThread({ id: 'a', origin: 'subagent', displayTitle: 'Side: 看看这个' }), true);
   assert.equal(isSideThread({ id: 'b', origin: 'subagent', displayTitle: 'Side: New thread' }), true);
   assert.equal(isSideThread({ id: 'c', origin: 'subagent', displayTitle: '子智能体' }), false);
   assert.equal(isSideThread({ id: 'd', displayTitle: 'Side: 看起来像但不是线程' }), false);
   assert.equal(isSideThread({ id: 'e', origin: 'subagent' }), false);
+  // 0.2.3: the host records a native side thread by origin, and its title need not carry the prefix.
+  assert.equal(isSideThread({ id: 'f', origin: 'side', displayTitle: '侧边对话' }), true);
+  assert.equal(isSideThread({ id: 'g', origin: 'side' }), true);
   assert.equal(isSideThread(null), false);
 });
 

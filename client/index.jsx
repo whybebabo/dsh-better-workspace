@@ -1,15 +1,19 @@
 /**
  * dsh-better-workspace — browser half.
  *
- * Registers the panel into `shell.overlay`, which the shell renders inside
- * `[data-shell-overlay]` (z-index above the frame, `pointer-events: none` with direct
- * children re-enabled). The component is that direct child: it positions itself over the
- * measured workspace region, leaves the official list in the DOM underneath, and marks it
- * `inert` so keyboard focus cannot reach the covered controls.
+ * Registers the panel into `shell.overlay`, the list slot the shell renders inside
+ * `[data-shell-overlay]` (z-index above the frame, `pointer-events: none` with direct children
+ * re-enabled). Since 0.2.3 the renderer wraps each contributed component in a `[data-slot-item]`
+ * row root, so the chain is `[data-shell-overlay] > [data-slot="shell.overlay"] >
+ * [data-slot-item] > .dts-overlay`; both wrappers are `display: contents`, so they create no box
+ * and `.dts-overlay` still positions against the overlay layer. The panel measures the native
+ * workspace region underneath, marks it `inert` so keyboard focus cannot reach the covered
+ * controls, and re-renders that region's sessions as topic folders.
  *
  * Only `slots` is injected: reading any other service through `ctx.*` without declaring it
  * throws in cordis, and everything else the panel needs is resolved lazily through
- * `ctx.get()` inside `createHostActions`.
+ * `ctx.get()` inside `createHostActions`. Dotted names are services too (`uiSession.sessionStatus`
+ * since 0.2.3), which is why the lazy resolver takes the full dotted name.
  */
 import { createHostActions } from './actions.js';
 import { OverlayPanel } from './overlay.jsx';

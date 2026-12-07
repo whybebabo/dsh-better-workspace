@@ -224,6 +224,38 @@ test('user forks carry parentSession but are neither subagents nor cascaded', as
   assert.equal(await exists(fx.sessionDir('ses_fork')), false);
 });
 
+test('a 0.2.3 side thread is a hidden child: it cascades with its conversation and stays deletable itself', async () => {
+  const fx = await fixture();
+  await makeSession(fx, 'ses_talk');
+  await makeSession(fx, 'ses_side', { origin: 'side', parentSession: 'ses_talk' });
+  await makeSession(fx, 'ses_side_child', { origin: 'subagent', parentSession: 'ses_side' });
+
+  const preview = await previewDelete({ home: fx.home, ctx: ctxWith(), sessionIds: ['ses_talk'] });
+  // A side thread is not a subagent: the preview does not block it with the "delete the parent"
+  // rule, but it *is* cascaded, so the count must include it and its own children.
+  assert.equal(preview.items[0].subagent, false);
+  assert.equal(preview.items[0].subagentCount, 2, 'side thread plus its subagent child are cascaded');
+
+  const outcome = await executeDelete({ home: fx.home, ctx: ctxWith(), sessionIds: ['ses_talk'], confirm: true });
+  assert.equal(outcome.items[0].status, 'deleted');
+  assert.deepEqual(outcome.items[0].subagentsRemoved.sort(), ['ses_side', 'ses_side_child']);
+  assert.equal(await exists(fx.sessionDir('ses_side')), false);
+  assert.equal(await exists(fx.sessionDir('ses_side_child')), false);
+});
+
+test('a side thread can also be deleted on its own, without the subagent refusal', async () => {
+  const fx = await fixture();
+  await makeSession(fx, 'ses_owner');
+  await makeSession(fx, 'ses_side', { origin: 'side', parentSession: 'ses_owner' });
+
+  const preview = await previewDelete({ home: fx.home, ctx: ctxWith(), sessionIds: ['ses_side'] });
+  assert.equal(preview.items[0].subagent, false);
+  assert.deepEqual(preview.items[0].blockers, [], 'a side thread has no hard blocker of its own');
+  const outcome = await executeDelete({ home: fx.home, ctx: ctxWith(), sessionIds: ['ses_side'], confirm: true });
+  assert.equal(outcome.items[0].status, 'deleted');
+  assert.equal(await exists(fx.sessionDir('ses_owner')), true, 'the owner survives');
+});
+
 test('execute flushes the live store and clears host workspace, archive/pin and projection records', async () => {
   const fx = await fixture();
   await makeSession(fx, 'ses_one');

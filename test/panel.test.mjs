@@ -42,6 +42,12 @@ let calls;
 let responseOverrides;
 let sessionSource;
 let sessionStatusSource;
+/**
+ * Which host shape the fake exposes for the session-status table: `'0.2.3'` (default) serves it as
+ * the `uiSession.sessionStatus` service and makes the nested `uiSession.sessionStatus` read throw;
+ * `'legacy'` serves the 0.2.2 shape, where it was a plain member of `uiSession`.
+ */
+let sessionStatusHost = '0.2.3';
 let workspaceSource;
 let disposers;
 /** Per-test override for `archiveSession`, so the "needs a stop" path can be exercised. */
@@ -316,7 +322,22 @@ function applyPlugin(mod) {
     },
     get: (name) => {
       if (name === 'sessions') return sessionsService;
-      if (name === 'uiSession') return { sessionStatus: sessionStatusSource };
+      /**
+       * 0.2.3 promoted the status table to its own Client service, `uiSession.sessionStatus`.
+       * The dotted name is read from the service store (`ctx.get`, no inject requirement), and
+       * the old nested read on `uiSession` throws exactly like Cordis does when the plugin does
+       * not declare `'uiSession.sessionStatus'` in its inject list. `sessionStatusHost` switches
+       * this back to the 0.2.2 shape (a plain member, no separate service) for the legacy test.
+       */
+      if (name === 'uiSession.sessionStatus') return sessionStatusHost === 'legacy' ? undefined : sessionStatusSource;
+      if (name === 'uiSession') {
+        if (sessionStatusHost === 'legacy') return { sessionStatus: sessionStatusSource };
+        return {
+          get sessionStatus() {
+            throw new Error('cannot get property "uiSession.sessionStatus" without inject');
+          },
+        };
+      }
       if (name === 'workspaces') {
         return {
           list: workspaceSource,
@@ -440,6 +461,7 @@ beforeEach(async () => {
   const sessionsFixture = makeSessions(3);
   sessionSource = makeSource(sessionsFixture);
   sessionStatusSource = makeSource(new Map());
+  sessionStatusHost = '0.2.3';
   workspaceSource = makeSource({
     items: [{ workspaceId: WORKSPACE, path: 'D:/work/one', title: 'One', sessionIds: sessionsFixture.ids, createdAt: 1, updatedAt: 1 }],
     archivedSessionIds: [],
@@ -471,7 +493,9 @@ beforeEach(async () => {
 
   React = await import('react');
   global.__reactDom = await import('react-dom');
-  act = (await import('react-dom/test-utils')).act;
+  // React 19 moved `act` from `react-dom/test-utils` to `react`; the host runs React 19, so the
+  // harness does too. The fallback keeps an older checkout runnable.
+  act = React.act ?? (await import('react-dom/test-utils')).act;
 
   global.fetch = async (url, options = {}) => {
     const body = options.body ? JSON.parse(options.body) : null;
@@ -697,6 +721,28 @@ test('a running session keeps its status dot and the hover block still lists the
   const tip = findAnywhere('.dts-tip');
   assert.match(tip.textContent, /构建巡检/);
   assert.match(tip.textContent, /1小时一次/);
+});
+
+test('the status table is read from the 0.2.3 uiSession.sessionStatus service, not the guarded member', async () => {
+  responseOverrides[`${API}/state`] = stateResult;
+  // The fake's `uiSession` getter throws on `.sessionStatus` exactly like Cordis does without an
+  // inject entry, so a single panel render already proves which path was used: a nested read
+  // would crash the slot entry instead of drawing rows.
+  sessionStatusSource.set(new Map([['ses_0', { running: true }]]));
+  await mount();
+
+  assert.equal(container.querySelectorAll('.dts-row--session').length, 3, 'the panel mounted');
+  assert.ok(find('.dts-row--session', '会话 0').querySelector('[data-state="ongoing"]'), 'the running dot comes from the service table');
+});
+
+test('an older host that only has the uiSession member still feeds the status table', async () => {
+  responseOverrides[`${API}/state`] = stateResult;
+  sessionStatusHost = 'legacy';
+  sessionStatusSource.set(new Map([['ses_0', { running: true }]]));
+  await mount();
+
+  assert.equal(container.querySelectorAll('.dts-row--session').length, 3, 'the panel mounted');
+  assert.ok(find('.dts-row--session', '会话 0').querySelector('[data-state="ongoing"]'), 'the legacy member is read as the fallback');
 });
 
 test('dragging a session onto a topic files it there', async () => {
@@ -4593,9 +4639,13 @@ test('the batch result dialog names the sessions that are still running', async 
 test('a row action cannot start a second batch while the first is still running', async () => {
   responseOverrides[`${API}/state`] = stateResult;
   let archiveCalls = 0;
+  // A manually released promise, not a timer: "the first run is still in flight" has to be a
+  // fact about the batch guard, not about how long an `act` flush happens to take.
+  let releaseArchive;
+  const archiveGate = new Promise((resolve) => { releaseArchive = resolve; });
   archiveImpl = async () => {
     archiveCalls += 1;
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await archiveGate;
   };
   await mount();
   const row = find('.dts-row--session', '会话 1');
@@ -4605,11 +4655,14 @@ test('a row action cannot start a second batch while the first is still running'
     archiveButton.dispatchEvent(new window.Event('click', { bubbles: true }));
   });
   await tick();
+  assert.equal(archiveCalls, 1, 'the first click started the batch');
   await act(async () => {
     archiveButton.dispatchEvent(new window.Event('click', { bubbles: true }));
   });
   await tick(80);
   assert.equal(archiveCalls, 1, 'the second click is ignored while the first run is in flight');
+  releaseArchive();
+  await tick();
 });
 
 /**
@@ -4891,12 +4944,22 @@ test('activity promotion coalesces a burst into one commit instead of one per me
       const id = index % 2 === 0 ? 'ses_0' : 'ses_1';
       stamp += 1;
       byId = { ...byId, [id]: { ...byId[id], updatedAt: stamp } };
-      sessionSource.set({ ...base, byId });
+      // An external store publish is a React-19 update too: wrap it so the harness flushes the
+      // render (and the promotion effect) before the next publish, instead of leaving both to a
+      // later default-priority task.
+      await act(async () => { sessionSource.set({ ...base, byId }); });
       await tick(20);
     }
+    // The gate's window is real time (250 ms). Two ticks cover the trailing commit plus the
+    // render its own `setPrefs` causes, which is what lets a window-boundary flush that carried
+    // the previous leader be corrected before the assertion.
+    await tick(400);
     await tick(400);
     assert.ok(writes.length >= 1, 'the promoted order is persisted');
-    assert.ok(writes.length <= 3, `12 alternating messages commit at most 3 times, got ${writes.length}`);
+    // One commit per gate window, not one per message: 12 alternating messages must stay in the
+    // low single digits. (A window boundary can add one extra commit when the trailing flush
+    // races the render that would have superseded it; the order is still corrected.)
+    assert.ok(writes.length <= 4, `12 alternating messages commit in a few windows, got ${writes.length}`);
     const stored = JSON.parse(writes[writes.length - 1]);
     assert.equal(stored.sessionOrder[WORKSPACE][0], 'ses_1', 'and the last message still ends up first');
   } finally {

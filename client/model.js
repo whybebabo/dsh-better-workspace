@@ -174,19 +174,39 @@ function relativeKey(updatedAt) {
 export const SIDE_THREAD_PREFIX = 'Side: ';
 
 /**
+ * Origins the host renders as a *hidden child* instead of a list row.
+ *
+ * 0.2.2 and earlier only knew `'subagent'` (a Task child). 0.2.3 added `'side'` for a
+ * conversation's side thread, and the native tree walks/hides both (`ui-workspace/src/client/tree.ts`
+ * treats them identically). This panel has to use the same rule or a native side thread shows up
+ * as a top-level row of its own.
+ */
+export const HIDDEN_CHILD_ORIGINS = new Set(['subagent', 'side']);
+
+/** Whether the summary is a hidden child (subagent or side thread) rather than a list row. */
+export function isHiddenChild(session) {
+  return Boolean(session) && HIDDEN_CHILD_ORIGINS.has(session.origin);
+}
+
+/**
  * Whether a session summary is a side conversation: a hidden child carrying the shared label.
  *
- * The fork filing reads this predicate to tell a side thread from a plain subagent (a Task
- * child, whose title is its own), so a thread's saved conversation inherits its owner's group
- * while an unrelated hidden child keeps the old "never filed" rule.
+ * A 0.2.3 host marks native side threads with `origin: 'side'`; before that the convention lived
+ * entirely in the title (`Side: `), on a child whose origin was `'subagent'`. Both spellings are
+ * accepted: a side child is a side thread by origin, and a legacy subagent child only when its
+ * title carries the prefix (a Task child's title is its own).
+ *
+ * The fork filing reads this predicate to tell a side thread from a plain subagent, so a thread's
+ * saved conversation inherits its owner's group while an unrelated hidden child keeps the old
+ * "never filed" rule.
  *
  * @param {object|null|undefined} session - a `list.byId` entry
  * @returns {boolean}
  */
 export function isSideThread(session) {
-  return Boolean(session)
-    && session.origin === 'subagent'
-    && String(session.displayTitle ?? '').startsWith(SIDE_THREAD_PREFIX);
+  if (!isHiddenChild(session)) return false;
+  if (session.origin === 'side') return true;
+  return String(session.displayTitle ?? '').startsWith(SIDE_THREAD_PREFIX);
 }
 
 const PENDING_KINDS = new Set(['approval', 'plan-review', 'question']);
@@ -255,7 +275,7 @@ export function sideThreadOwner({ id, byId }) {
     seen.add(parentId);
     const parent = byId?.[parentId];
     if (!parent) return null;
-    if (parent.origin !== 'subagent') return parentId;
+    if (!isHiddenChild(parent)) return parentId;
     parentId = parent.parentId;
   }
   return null;
@@ -348,7 +368,7 @@ function aggregateMembers(ids, { byId, archived, current, statuses }) {
   for (const id of ids) {
     const session = byId[id];
     if (!session) continue;
-    if (session.origin === 'subagent') continue;
+    if (isHiddenChild(session)) continue;
     if (session.blank && id !== current) continue;
     if (archived.has(id)) continue;
     const status = readStatus(session, statuses);
@@ -389,7 +409,7 @@ function aggregateMembers(ids, { byId, archived, current, statuses }) {
 export function topicOfSession({ id, byId, assignments, topicIds = null }) {
   // Subagents are filtered out of the tree; if this is ever asked about one, do not let it
   // inherit a group it would never render in.
-  if (byId?.[id]?.origin === 'subagent') return DEFAULT_TOPIC_ID;
+  if (isHiddenChild(byId?.[id])) return DEFAULT_TOPIC_ID;
   const known = (topicId) => {
     if (topicIds === null || topicIds === undefined) return true;
     if (typeof topicIds.has !== 'function') return true;
@@ -402,7 +422,7 @@ export function topicOfSession({ id, byId, assignments, topicIds = null }) {
   while (parentId !== undefined && !seen.has(parentId)) {
     seen.add(parentId);
     const parent = byId?.[parentId];
-    if (parent?.origin === 'subagent') return DEFAULT_TOPIC_ID;
+    if (isHiddenChild(parent)) return DEFAULT_TOPIC_ID;
     if (assignments?.[parentId] !== undefined) return resolve(assignments[parentId]);
     parentId = parent?.parentId;
   }
@@ -527,7 +547,7 @@ export function workspaceSessionIds({ workspace, byId, pathIndex = null }) {
   const seen = new Set();
   for (const id of workspace?.sessionIds ?? []) {
     const session = byId?.[id];
-    if (!session || seen.has(id) || session.origin === 'subagent') continue;
+    if (!session || seen.has(id) || isHiddenChild(session)) continue;
     seen.add(id);
     ordered.push(id);
   }
@@ -541,7 +561,7 @@ export function workspaceSessionIds({ workspace, byId, pathIndex = null }) {
     ? (pathIndex.get(key) ?? [])
     : Object.values(byId ?? {}).filter((session) => pathKey(session?.cwd) === key);
   const stragglers = matching
-    .filter((session) => session && !seen.has(session.id) && session.origin !== 'subagent')
+    .filter((session) => session && !seen.has(session.id) && !isHiddenChild(session))
     .sort((left, right) => relativeKey(left.updatedAt) - relativeKey(right.updatedAt));
   for (const session of stragglers) ordered.push(session.id);
   return ordered;
@@ -568,7 +588,7 @@ export function ungroupedSessionIds({ workspaces, byId, archived = null, include
   const paths = new Set((workspaces ?? []).map((workspace) => pathKey(workspace.path)).filter(Boolean));
   return Object.values(byId ?? {})
     .filter((session) => session
-      && session.origin !== 'subagent'
+      && !isHiddenChild(session)
       && !accounted.has(session.id)
       && !paths.has(pathKey(session.cwd))
       && (includeArchived || !archived?.has?.(session.id)))
@@ -755,7 +775,7 @@ export function buildTree({ items, list, statuses, archivedIds, pinnedIds, topic
     for (const id of finalIds) {
       const session = byId[id];
       const isArchived = archived.has(id);
-      if (session?.origin === 'subagent') continue;
+      if (isHiddenChild(session)) continue;
       if (session?.blank && id !== current) continue;
       if (isArchived && !showArchived) continue;
       if (!session) continue;
@@ -889,7 +909,7 @@ export function buildTree({ items, list, statuses, archivedIds, pinnedIds, topic
         if (truncated) break;
         const session = byId[id];
         if (!session) continue;
-        if (session.origin === 'subagent') continue;
+        if (isHiddenChild(session)) continue;
         if (session.blank && id !== current) continue;
         const row = makeRow(session, {
           current,
@@ -1069,7 +1089,7 @@ export function locateSessionPlan({ tree, items, list, statuses, archivedIds, pi
   if (!session) return { found: false, reason: 'unknown', sessionId };
   // Subagent children are filtered out of every list on purpose (their parent leads to them);
   // saying so is better than scrolling to nowhere.
-  if (session.origin === 'subagent') return { found: false, reason: 'subagent', sessionId };
+  if (isHiddenChild(session)) return { found: false, reason: 'subagent', sessionId };
 
   const wide = buildTree({
     items,
@@ -1179,7 +1199,7 @@ export function withWorkspaceCounts({ workspaces, list, archivedIds }) {
     for (const id of ids) {
       const session = byId[id];
       if (archived.has(id)) archivedCount += 1;
-      else if (session && session.origin !== 'subagent' && !(session.blank && id !== current)) visibleCount += 1;
+      else if (session && !isHiddenChild(session) && !(session.blank && id !== current)) visibleCount += 1;
     }
     return { ...workspace, visibleCount, archivedCount };
   });

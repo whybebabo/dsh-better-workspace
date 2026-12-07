@@ -27,6 +27,26 @@ export function createHostActions(ctx) {
   };
   const uiWorkspace = () => service('uiWorkspace');
   const uiSession = () => service('uiSession');
+  /**
+   * The session-status table.
+   *
+   * DSH 0.2.3 turned the table into its own Client service, `uiSession.sessionStatus`, and Cordis
+   * now refuses a nested read on the `uiSession` service without a matching `inject` entry
+   * ("cannot get property \"uiSession.sessionStatus\" without inject"). `ctx.get(name)` reads the
+   * service store without the inject requirement, so the dotted name is the way in. Older shells
+   * (0.2.2 and before) had no such service — there the table was a plain member of `uiSession` —
+   * so that read stays as a guarded fallback: reading it on 0.2.3+ throws, and a missing table
+   * must only cost the status dots, never the whole panel.
+   */
+  const sessionStatus = () => {
+    const table = service('uiSession.sessionStatus');
+    if (table) return table;
+    try {
+      return uiSession()?.sessionStatus ?? null;
+    } catch {
+      return null;
+    }
+  };
   const workspaces = () => service('workspaces');
   const sessions = () => service('sessions');
   const layout = () => service('layout');
@@ -45,7 +65,7 @@ export function createHostActions(ctx) {
     },
     /** Host-global running / pending-interaction / completion-unread facts, keyed by session id. */
     get sessionStatusStore() {
-      return uiSession()?.sessionStatus ?? null;
+      return sessionStatus();
     },
     get workspaceStore() {
       return workspaces()?.list ?? null;
