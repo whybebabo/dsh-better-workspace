@@ -40,7 +40,9 @@ function CreateMenu({ anchor, onClose, workspaceFilter, workspaces, topicsFor, o
 
   if (step === 'root') {
     return (
-      <Popover anchor={anchor} onClose={onClose} width={232} className="dts-pop--create">
+      // A step is its own surface: remounting resets the measured box (a stale, shorter height
+      // must not cap this one) and re-runs the focus effect that moves into the new item list.
+      <Popover key={step} anchor={anchor} onClose={onClose} width={232} className="dts-pop--create">
         <MenuItem icon={<Icon name="plus" />} onSelect={() => setStep(resolved ? 'topic' : 'workspace')}>
           {t('action.newSession')}
         </MenuItem>
@@ -53,7 +55,7 @@ function CreateMenu({ anchor, onClose, workspaceFilter, workspaces, topicsFor, o
 
   if (step === 'workspace') {
     return (
-      <Popover anchor={anchor} onClose={onClose} width={252} className="dts-pop--create">
+      <Popover key={step} anchor={anchor} onClose={onClose} width={252} className="dts-pop--create">
         <div className="dts-pop__head">{t('topic.pickWorkspace')}</div>
         <div className="dts-pop__list">
           {workspaces.length === 0 ? <div className="dts-pop__empty">{t('workspace.none')}</div> : null}
@@ -81,7 +83,7 @@ function CreateMenu({ anchor, onClose, workspaceFilter, workspaces, topicsFor, o
   }
 
   return (
-    <Popover anchor={anchor} onClose={onClose} width={252} className="dts-pop--create">
+    <Popover key={step} anchor={anchor} onClose={onClose} width={252} className="dts-pop--create">
       <div className="dts-pop__head">{t('action.newSessionInTopic')}</div>
       <div className="dts-pop__list">
         {topics.map((topic) => (

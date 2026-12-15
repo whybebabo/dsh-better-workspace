@@ -358,9 +358,17 @@ export function Popover({ anchor, anchorEl, fallbackRect = null, onClose, childr
   React.useLayoutEffect(() => {
     const node = ref.current;
     if (!node) return;
-    // `scrollHeight` is the unclamped content: the inline max-height may already be cutting the
-    // surface. Layout-less environments (jsdom) report 0 and keep the estimate path.
+    // Read the natural content height with the inline max-height lifted. `scrollHeight` is *not*
+    // unclamped here: this surface is a flex column, so its scrollable list shrinks past zero and
+    // the clipped height is what the element reports. Clamping with a stale measurement used to
+    // compound — the ＋ menu's two-item root (≈76px) capped the taller workspace picker at 76px,
+    // collapsing the whole list to an empty strip. Restoring the value keeps React's style diff
+    // honest; the next render writes whatever `maxHeight` this pass computes.
+    const previousMaxHeight = node.style.maxHeight;
+    node.style.maxHeight = 'none';
     const next = { width: node.offsetWidth, height: node.scrollHeight };
+    node.style.maxHeight = previousMaxHeight;
+    // Layout-less environments (jsdom) report 0 and keep the estimate path.
     if (next.width === 0 && next.height === 0) return;
     setBox((current) => (current && current.width === next.width && current.height === next.height ? current : next));
   });

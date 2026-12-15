@@ -1984,6 +1984,96 @@ test('choosing a workspace in the create menu continues into the topic step', as
   assert.ok(labels.some((label) => label.includes('默认分组')));
 });
 
+test('the create menu re-measures when it grows into the workspace picker', async () => {
+  responseOverrides[`${API}/state`] = stateResult;
+  const snapshot = workspaceSource.getSnapshot();
+  const extras = Array.from({ length: 10 }, (_, index) => ({
+    workspaceId: `ws_extra_${index}`,
+    path: `D:/work/extra-${index}`,
+    title: `Extra ${index}`,
+    sessionIds: [],
+    createdAt: 10 + index,
+    updatedAt: 10 + index,
+  }));
+  workspaceSource.set({ ...snapshot, items: [...snapshot.items, ...extras] });
+
+  /**
+   * jsdom performs no layout, so report what the browser reports for this surface: a flex column
+   * whose scrollable list absorbs the overflow reports the height it is laid out at — its natural
+   * content height, clamped by the inline max-height it carries at that moment. That is the loop
+   * the bug lived in: the two-item ＋ root measured ≈76px, the taller workspace step inherited
+   * the 76px cap, its list shrank to zero, and re-measuring confirmed 76px again.
+   */
+  const proto = window.HTMLElement.prototype;
+  const naturalHeight = (node) => {
+    const items = node.querySelectorAll('.dts-menu__item').length;
+    const head = node.querySelector('.dts-pop__head') ? 28 : 0;
+    const foot = node.querySelector('.dts-pop__foot') ? 34 : 0;
+    const empty = node.querySelector('.dts-pop__empty') ? 16 : 0;
+    return 8 + head + foot + empty + items * 34;
+  };
+  const restores = ['scrollHeight', 'offsetWidth'].map((name) => {
+    const original = Object.getOwnPropertyDescriptor(proto, name);
+    Object.defineProperty(proto, name, {
+      configurable: true,
+      get() {
+        if (!this.classList?.contains('dts-pop--create')) return 0;
+        if (name === 'offsetWidth') return 252;
+        const content = naturalHeight(this);
+        const cap = Number.parseFloat(this.style.maxHeight);
+        return Number.isFinite(cap) ? Math.min(content, cap) : content;
+      },
+    });
+    return () => {
+      if (original) Object.defineProperty(proto, name, original);
+      else delete proto[name];
+    };
+  });
+
+  try {
+    await mount();
+    const plus = [...container.querySelectorAll('.dts-header .dts-iconbtn')].find((node) => node.getAttribute('title') === '创建');
+    await act(async () => {
+      plus.dispatchEvent(new window.Event('click', { bubbles: true }));
+    });
+    await tick();
+    const rootMenu = document.querySelector('.dts-pop--create');
+    assert.equal(rootMenu.style.maxHeight, `${naturalHeight(rootMenu)}px`, 'the root menu measures itself');
+    assert.equal(naturalHeight(rootMenu), 76, 'the two-entry root is short enough to be the cap that used to leak');
+
+    await act(async () => {
+      [...document.querySelectorAll('.dts-pop--create .dts-menu__item')].find((node) => node.textContent.includes('新会话')).dispatchEvent(new window.Event('click', { bubbles: true }));
+    });
+    await tick();
+    const picker = document.querySelector('.dts-pop--create');
+    assert.equal(picker.querySelector('.dts-pop__head')?.textContent, '先选择工作区', 'the workspace step is open');
+    const offered = [...picker.querySelectorAll('.dts-pop__list .dts-menu__item')].map((node) => node.textContent.trim());
+    assert.equal(offered.length, 11, 'every workspace is offered');
+    assert.equal(picker.style.maxHeight, `${naturalHeight(picker)}px`, 'the taller surface is not capped by the shorter step it replaced');
+  } finally {
+    while (restores.length) restores.pop()();
+  }
+});
+
+test('each create-menu step takes focus into the new list', async () => {
+  responseOverrides[`${API}/state`] = stateResult;
+  const extra = { workspaceId: 'ws_two', path: 'D:/work/two', title: 'Two', sessionIds: [], createdAt: 2, updatedAt: 2 };
+  workspaceSource.set({ ...workspaceSource.getSnapshot(), items: [...workspaceSource.getSnapshot().items, extra] });
+  await mount();
+  const plus = [...container.querySelectorAll('.dts-header .dts-iconbtn')].find((node) => node.getAttribute('title') === '创建');
+  await act(async () => {
+    plus.dispatchEvent(new window.Event('click', { bubbles: true }));
+  });
+  await tick();
+  assert.ok(document.activeElement?.closest('.dts-pop--create'), 'the root menu holds focus');
+  await act(async () => {
+    [...document.querySelectorAll('.dts-pop--create .dts-menu__item')].find((node) => node.textContent.includes('新会话')).dispatchEvent(new window.Event('click', { bubbles: true }));
+  });
+  await tick();
+  assert.ok(document.activeElement?.closest('.dts-pop--create'), 'the workspace step takes focus instead of dropping it to the page');
+  assert.ok(document.activeElement.textContent.trim().startsWith('One') || document.activeElement.textContent.trim().startsWith('Two'));
+});
+
 test('a workspace without a sidecar document still owns the default group', async () => {
   responseOverrides[`${API}/state`] = stateResult;
   const extra = { workspaceId: 'ws_two', path: 'D:/work/two', title: 'Two', sessionIds: [], createdAt: 2, updatedAt: 2 };
