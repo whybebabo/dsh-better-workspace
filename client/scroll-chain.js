@@ -116,6 +116,34 @@ function isNode(target) {
 }
 
 /**
+ * Which layer owns a wheel step that landed on a floating surface.
+ *
+ * The header's menus (`dts-pop--create`, `dts-pop--workspaces`) are painted *inside* the panel;
+ * the row and composer menus are siblings of it. Without this check the chain read the header
+ * popover as the panel's own seating: the step went to the tree painted underneath, so the
+ * menu's list never moved and the workspace list behind it scrolled instead.
+ *
+ * A surface keeps the gesture while its own scroll container can take it (the engine scrolls
+ * it natively, momentum included). At its end the step is swallowed: the pointer cannot see
+ * what is painted below a floating layer, so handing it there is the same bug as before.
+ *
+ * @param {WheelEvent} event
+ * @param {Node} target
+ * @returns {'native'|'swallow'|null} null when the target is not in a floating surface
+ */
+export function floatingWheel(event, target) {
+  const surface = typeof target.closest === 'function' ? target.closest('.dts-pop') : null;
+  if (!surface) return null;
+  const delta = wheelPixels(event, surface.clientHeight ?? 0);
+  if (delta === undefined || delta === 0) return 'native';
+  for (let node = target; node; node = node.parentElement) {
+    if (canScroll(node, delta)) return 'native';
+    if (node === surface) break;
+  }
+  return 'swallow';
+}
+
+/**
  * Bind the sidebar viewport and the panel into one wheel chain.
  *
  * The column listener runs in the capture phase: the shell registers its own hand-off on the
@@ -159,6 +187,13 @@ export function bindWheelChain({ overlay, panel, scroller, viewport, column, reg
     if (event.defaultPrevented || modalOpen()) return;
     const target = event.target;
     if (!isNode(target) || !panel.contains(target)) return;
+    const floating = floatingWheel(event, target);
+    // A floating surface owns its gesture; its list scrolls itself, and its end stops there.
+    if (floating === 'native') return;
+    if (floating === 'swallow') {
+      event.preventDefault();
+      return;
+    }
     // The header / banners are the panel's own seating; the list only scrolls natively when the
     // pointer is actually inside it.
     const native = scroller.contains(target) ? scroller : null;

@@ -232,6 +232,74 @@ test('the wheel chain never lets a step land on the hidden native list', () => {
   dom.window.close();
 });
 
+test('a popover inside the panel keeps the wheel to its own list', () => {
+  const dom = createDom();
+  const { window } = dom;
+  const column = document.createElement('div');
+  const overlay = document.createElement('div');
+  const panel = document.createElement('div');
+  panel.className = 'dts-panel';
+  const scrollerEl = measure(document.createElement('div'), { top: 0, height: 400, content: 900 });
+  const viewport = measure(document.createElement('div'), { top: 0, height: 500, content: 700 });
+  const region = document.createElement('div');
+  panel.append(scrollerEl);
+  overlay.append(panel);
+  column.append(viewport);
+  document.body.append(column, overlay);
+  const stop = bindWheelChain({ overlay, panel, scroller: scrollerEl, viewport, column, regionEl: region });
+
+  // The header's create menu and workspace filter are painted inside the panel, unlike the row
+  // menus (siblings of it). The chain used to read their list as the panel's own seating and
+  // scroll the tree underneath instead of the menu.
+  const pop = document.createElement('div');
+  pop.className = 'dts-pop';
+  const list = measure(document.createElement('div'), { top: 100, height: 200, content: 600 });
+  list.className = 'dts-pop__list';
+  const item = document.createElement('span');
+  list.append(item);
+  pop.append(list);
+  panel.append(pop);
+
+  // Mid-list: the engine owns the step, exactly like a native list, and no layer under the
+  // surface is written by hand.
+  assert.equal(item.dispatchEvent(wheelEvent(window)), true, 'a list that can scroll keeps the native step');
+  assert.equal(scrollerEl.scrollTop, 0, 'the panel list is not written while the menu list can move');
+  assert.equal(viewport.scrollTop, 0, 'the sidebar is not chained while the list can move');
+
+  // At the end the step is swallowed: the tree behind the menu is not visible to the pointer,
+  // so it must not scroll in its place.
+  list.scrollTop = 400;
+  assert.equal(!item.dispatchEvent(wheelEvent(window)), true, 'the surface consumes the step at its end');
+  assert.equal(scrollerEl.scrollTop, 0, 'the tree painted under the menu does not move');
+  assert.equal(viewport.scrollTop, 0, 'and the sidebar is not chained either');
+
+  // Scrolling back up inside the list is native again.
+  list.scrollTop = 200;
+  assert.equal(item.dispatchEvent(wheelEvent(window, { deltaY: -100 })), true);
+
+  // A popover whose content fits has no list to scroll; the step still stops at the surface.
+  const short = document.createElement('div');
+  short.className = 'dts-pop';
+  const shortList = measure(document.createElement('div'), { top: 0, height: 200, content: 200 });
+  shortList.className = 'dts-pop__list';
+  const shortItem = document.createElement('span');
+  shortList.append(shortItem);
+  short.append(shortList);
+  panel.append(short);
+  scrollerEl.scrollTop = 0;
+  assert.equal(!shortItem.dispatchEvent(wheelEvent(window)), true, 'nothing to scroll means nothing leaks downward');
+  assert.equal(scrollerEl.scrollTop, 0);
+
+  // Outside a surface the chain still routes the panel's own steps.
+  const header = document.createElement('div');
+  panel.prepend(header);
+  assert.equal(header.dispatchEvent(wheelEvent(window)), false, 'the header still chains into the panel');
+  assert.equal(scrollerEl.scrollTop, 100);
+
+  stop();
+  dom.window.close();
+});
+
 test('the panel bar starts hidden and follows pointer movement with the shell linger', async () => {
   const dom = createDom();
   const overlay = document.createElement('div');

@@ -284,7 +284,7 @@ DSH 0.2.3 在这些路由前面加了自己的授权闸门（默认 `required`�
 
 面板只有**一条**滚动条，位置与皮肤都按原生列表的座位复刻：宿主的全局滚动条皮肤（`ui-theme` 的 `::-webkit-scrollbar` 5px 圆角 thumb）直接作用在面板的滚动区上（不再声明 `scrollbar-width/color`，否则 Chromium 会丢弃宿主皮肤退回 UA thin 条），`scrollbar-gutter: stable` 预留轨道，右内边距取 `6px - 滚动条宽`，行内容因此仍收在侧栏的行内边距上；`--dsh-scrollbar-thumb` 按侧栏的抬升层级改用 l2 对。指针离开侧栏后滚动条按宿主的 2 秒 linger 规则隐藏（`scroll-chain.js` 复刻，因为面板是侧栏列的兄弟节点，收不到 `.quietBars` 的重绑定）。被覆盖区域在面板可见时加上 `inert` + `aria-hidden`，官方弹窗出现在该区域时自动释放；原生列表自己的滚动条在该区域被覆盖期间不绘制（`[data-dts-covered][inert] [data-sidebar-list-area]`）。
 
-滚动联动由 `scroll-chain.js` 承担：宿主把自己的滚动条藏起来、把工作区的滚轮交给视口内的 section scroller（`scroll-handoff.ts`），而面板画在视口之外，收不到这份交接，其 section scroller 又是藏在面板背后的原生列表。插件因此把两块可见区域接成一条链：滚轮落在面板上时先滚面板，面板到顶后余量交给侧栏视口（导航回来）；落在侧栏视口上时先滚视口，视口到底后余量交给面板——手势不会消失到面板背后那条原生列表里。指针所指的那一侧若还能原生滚动，这一步不拦截（保留惯性/平滑滚动）；只有跨边界的步长由脚本写入。
+滚动联动由 `scroll-chain.js` 承担：宿主把自己的滚动条藏起来、把工作区的滚轮交给视口内的 section scroller（`scroll-handoff.ts`），而面板画在视口之外，收不到这份交接，其 section scroller 又是藏在面板背后的原生列表。插件因此把两块可见区域接成一条链：滚轮落在面板上时先滚面板，面板到顶后余量交给侧栏视口（导航回来）；落在侧栏视口上时先滚视口，视口到底后余量交给面板——手势不会消失到面板背后那条原生列表里。指针所指的那一侧若还能原生滚动，这一步不拦截（保留惯性/平滑滚动）；只有跨边界的步长由脚本写入。标题栏里的弹层（＋ 菜单、工作区下拉）画在面板内部，但滚轮归弹层自己：列表能滚就原生滚动，到边界就停在弹层，不再把余量交给它底下的树——指针看不见的层不该跟着动。
 
 客户端入口只声明 `inject: ['slots']`：cordis 对未声明服务的属性访问会抛 `cannot get property ... without inject`，这正是此前 `topic-e2e` profile 启动失败的直接原因（读 `ctx.shortcuts` 时抛错，整个 web boot 报 "1 entry did not activate"）。
 
