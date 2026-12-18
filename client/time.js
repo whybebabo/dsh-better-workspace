@@ -4,19 +4,36 @@ import { t } from './i18n.js';
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
+const MONTH = 30 * DAY;
+const YEAR = 12 * MONTH;
+
+function relativeUnit(delta) {
+  if (delta < HOUR) return MINUTE;
+  if (delta < DAY) return HOUR;
+  if (delta < MONTH) return DAY;
+  if (delta < YEAR) return MONTH;
+  return YEAR;
+}
+
+/** All larger units start on a boundary of the smaller one. Also handles a clock reset. */
+export function relativeTimeChanged(updatedAt, before, now) {
+  if (!Number.isFinite(updatedAt) || updatedAt <= 0) return false;
+  const from = Math.max(0, before - updatedAt);
+  const to = Math.max(0, now - updatedAt);
+  const unit = relativeUnit(Math.min(from, to));
+  return Math.floor(from / unit) !== Math.floor(to / unit);
+}
 
 export function formatRelative(updatedAt, now = Date.now()) {
   if (!Number.isFinite(updatedAt) || updatedAt <= 0) return '';
   const delta = Math.max(0, now - updatedAt);
-  if (delta < MINUTE) return t('time.now');
-  if (delta < HOUR) return t('time.minutes', { n: Math.floor(delta / MINUTE) });
-  if (delta < DAY) return t('time.hours', { n: Math.floor(delta / HOUR) });
-  const days = Math.floor(delta / DAY);
-  if (days === 1) return t('time.yesterday');
-  if (days < 30) return t('time.days', { n: days });
-  const months = Math.floor(days / 30);
-  if (months < 12) return t('time.months', { n: months });
-  return t('time.years', { n: Math.floor(months / 12) });
+  const unit = relativeUnit(delta);
+  const n = Math.floor(delta / unit);
+  if (unit === MINUTE) return n ? t('time.minutes', { n }) : t('time.now');
+  if (unit === HOUR) return t('time.hours', { n });
+  if (unit === DAY) return n === 1 ? t('time.yesterday') : t('time.days', { n });
+  if (unit === MONTH) return t('time.months', { n });
+  return t('time.years', { n });
 }
 
 export function formatBytes(bytes) {

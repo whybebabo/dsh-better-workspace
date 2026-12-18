@@ -54,19 +54,24 @@ function ItemList({ entries, emptyText }) {
   );
 }
 
-function describeEntry(entry, titles) {
+// Only the items actually shown by a result or preview need a title lookup.
+function sessionLabel(byId, id) {
+  const session = byId?.[id];
+  return session?.displayTitle || session?.title || id;
+}
+
+function describeEntry(entry, byId) {
   // `needsStop` is a bare id list; `failed` carries an error. Both must resolve to a label.
   const id = typeof entry === 'string' ? entry : entry?.id;
-  const label = (typeof entry === 'string' ? null : entry?.label) ?? titles?.[id] ?? id;
+  const label = (typeof entry === 'string' ? null : entry?.label) ?? sessionLabel(byId, id);
   return { id, label };
 }
 
 /** Bulk archive/unarchive outcome, including the "stop the running ones" proposal. */
-export function BatchResultDialog({ outcome, busy, progress, onClose, onRetryFailed, onStopRunning }) {
-  const titles = outcome?.titles ?? {};
-  const failed = (outcome?.failed ?? []).map((entry) => ({ ...describeEntry(entry, titles), detail: entry.error, tone: 'bad' }));
-  const stopped = (outcome?.needsStop ?? []).map((entry) => ({ ...describeEntry(entry, titles), detail: t('delete.runningNote'), tone: 'warn' }));
-  const ok = (outcome?.ok ?? []).map((id) => ({ id, label: titles[id] ?? id, detail: t('result.ok', { n: 1 }), tone: 'good' }));
+export function BatchResultDialog({ outcome, byId, busy, progress, onClose, onRetryFailed, onStopRunning }) {
+  const failed = (outcome?.failed ?? []).map((entry) => ({ ...describeEntry(entry, byId), detail: entry.error, tone: 'bad' }));
+  const stopped = (outcome?.needsStop ?? []).map((entry) => ({ ...describeEntry(entry, byId), detail: t('delete.runningNote'), tone: 'warn' }));
+  const ok = (outcome?.ok ?? []).map((id) => ({ id, label: sessionLabel(byId, id), detail: t('result.ok', { n: 1 }), tone: 'good' }));
   // Closing while a retry is running would hide the only per-item report; the request keeps
   // going and can even reopen the dialog through `finishBatch` when it fails again.
   const close = () => {
@@ -112,7 +117,7 @@ export function BatchResultDialog({ outcome, busy, progress, onClose, onRetryFai
  * Permanent delete: preview from the host, explicit acknowledgement, then per-item results.
  * The confirm button stays armed only while the preview reported something deletable.
  */
-export function DeleteSessionsDialog({ ids, titles, schedules = null, onClose, onDone }) {
+export function DeleteSessionsDialog({ ids, byId, schedules = null, onClose, onDone }) {
   const [phase, setPhase] = React.useState('preview');
   const [preview, setPreview] = React.useState(null);
   const [error, setError] = React.useState(null);
@@ -206,7 +211,7 @@ export function DeleteSessionsDialog({ ids, titles, schedules = null, onClose, o
     await execute(deletable.map((item) => item.sessionId));
   };
 
-  const label = (id) => titles?.[id] ?? id;
+  const label = (id) => sessionLabel(byId, id);
 
   if (phase === 'result' && outcome) {
     const entries = outcome.items.map((item) => ({

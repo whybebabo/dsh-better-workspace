@@ -16,8 +16,8 @@
  * was attached is floated by `promoteSessionOrder`, which the panel runs on the session stream and
  * writes back into the persisted order.
  */
-import { t } from './i18n.js';
-import { formatRelative } from './time.js';
+import { getLanguage, t } from './i18n.js';
+import { formatRelative, relativeTimeChanged } from './time.js';
 
 export const SEARCH_RESULT_LIMIT = 100;
 /**
@@ -151,9 +151,10 @@ export function samePath(left, right) {
 }
 
 /** The session the main conversation view is showing, mirroring the native `mainSessionId`. */
-export function mainSessionId(list) {
+export function mainSessionId(list, ids = Object.keys(list?.byId ?? {})) {
   const byId = list?.byId ?? {};
-  for (const session of Object.values(byId)) {
+  for (const id of ids) {
+    const session = byId[id];
     if ((session?.retainedBy?.mainView ?? 0) > 0) return session.id;
   }
   return list?.current;
@@ -232,14 +233,17 @@ function statusEntry(statuses, id) {
  * The session's own primary status follows the native precedence: a pending interaction
  * outranks live work, which outranks the unread-completion reminder.
  */
-function readStatus(session, statuses) {
-  const status = statusEntry(statuses, session?.id);
+function statusFields(status, fallback) {
   const kind = status?.pendingInteraction?.kind;
   return {
     pendingKind: PENDING_KINDS.has(kind) ? kind : null,
-    running: status?.running ?? Boolean(session?.running),
+    running: status?.running ?? fallback,
     completed: status?.completionUnread === true,
   };
+}
+
+function readStatus(session, statuses) {
+  return statusFields(statusEntry(statuses, session?.id), Boolean(session?.running));
 }
 
 /** Group and workspace rows use the precedence: pending > completed > running. */
@@ -281,76 +285,52 @@ export function sideThreadOwner({ id, byId }) {
   return null;
 }
 
-/**
- * Reference-stable row objects.
- *
- * `SessionRow` is `React.memo`, but a fresh object per build defeated it: every list
- * publish, status flip and 30s tick produced new `row` props and re-rendered every mounted
- * row (measured: 1500 rows ≈ 55–63 ms per trigger, DOM unchanged afterwards). The host's own
- * session list solves this the same way — `SessionManager.entryCache` reuses the previous
- * entry when every compared field matches, with the comment "or every SessionListItem memo
- * misses on every refresh".
- *
- * Reuse is only sound when *every* field the row exposes is unchanged, so the fingerprint
- * carries all of them plus the localized strings (a language switch must produce new rows).
- * The cache is per-module and pruned to the ids seen by the last build, so a long-lived
- * panel cannot accumulate rows for sessions the host dropped.
- */
+// Keep just the rows from the last projection. Compare inputs before allocating a row:
+// constructing and joining a fingerprint on a hit costs almost as much as a miss.
 const rowCache = new Map();
-const rowFields = (row) => [
-  row.id,
-  row.title,
-  row.updatedAt,
-  row.timeLabel,
-  row.running,
-  row.completed,
-  row.pendingKind,
-  row.status,
-  row.blank,
-  row.isCurrent,
-  row.archived,
-  row.pinned,
-  row.workspaceId,
-  row.workspaceTitle,
-  row.topicId,
-  row.topicName,
-  row.topicEmoji,
-].join('\u0000');
 
-function makeRow(session, { current, archived, pinned, workspaceId, workspaceTitle, topicId, topicName, topicEmoji, statuses, now }) {
-  const title = session?.blank ? t('session.blank') : session?.displayTitle || session?.title || session?.id || '';
-  const status = readStatus(session, statuses);
+function sessionTitle(session) {
+  return String(session.blank ? t('session.blank') : session.displayTitle || session.title || session.id || '');
+}
+
+function makeRow(session, { title, current, archived, pinned, workspaceId, workspaceTitle, topicId, topicName, topicEmoji, statuses, now }) {
+  const { id } = session;
+  const blank = Boolean(session.blank);
   const updatedAt = session.updatedAt ?? 0;
+  const { running, completed, pendingKind } = readStatus(session, statuses);
+  const isCurrent = id === current;
+  const isArchived = archived.has(id);
+  const isPinned = pinned.has(id);
+
+  // A provisional blank always gets a fresh row. A status change can reuse the time
+  // string even when the rest of the row must change.
+  const cached = blank ? null : rowCache.get(id);
+  const previous = cached?.row;
+  const language = getLanguage();
+  const timeLabel = cached && cached.now === now && cached.language === language && previous.updatedAt === updatedAt
+    ? previous.timeLabel
+    : formatRelative(updatedAt, now);
+
+  // The status marker is fully determined by the three status fields below.
+  if (previous && previous.title === title && previous.updatedAt === updatedAt && previous.timeLabel === timeLabel
+    && previous.running === running && previous.completed === completed && previous.pendingKind === pendingKind
+    && previous.isCurrent === isCurrent && previous.archived === isArchived && previous.pinned === isPinned
+    && previous.workspaceId === workspaceId && previous.workspaceTitle === workspaceTitle
+    && previous.topicId === topicId && previous.topicName === topicName && previous.topicEmoji === topicEmoji) {
+    // The minute may have advanced without changing the displayed label. Only update
+    // the private metadata, never the row that an earlier render still holds.
+    cached.now = now;
+    cached.language = language;
+    return previous;
+  }
+
   const row = {
-    id: session.id,
-    title: String(title),
-    updatedAt,
-    // The relative label is rendered per row on every tick today, which forces the whole
-    // tree through React for a string that only changes once a minute. It is computed here
-    // from a minute-quantized `now`, so the row cache can skip a tick that changes nothing.
-    timeLabel: formatRelative(updatedAt, now),
-    running: status.running,
-    completed: status.completed,
-    pendingKind: status.pendingKind,
-    status: status.pendingKind ? 'warning' : status.running ? 'ongoing' : status.completed ? 'done' : null,
-    blank: Boolean(session.blank),
-    isCurrent: session.id === current,
-    archived: archived.has(session.id),
-    pinned: pinned.has(session.id),
-    workspaceId,
-    workspaceTitle: workspaceTitle ?? null,
-    topicId: topicId ?? null,
-    topicName: topicName ?? null,
-    topicEmoji: topicEmoji ?? null,
+    id, title, updatedAt, timeLabel, running, completed, pendingKind,
+    status: pendingKind ? 'warning' : running ? 'ongoing' : completed ? 'done' : null,
+    blank, isCurrent, archived: isArchived, pinned: isPinned,
+    workspaceId, workspaceTitle, topicId, topicName, topicEmoji,
   };
-  // Blanks are provisional rows whose content changes as the host fills them in; caching them
-  // would only ever be a hit for a row the user cannot act on, so keep that path allocation-only.
-  if (row.blank) return row;
-  const key = rowFields(row);
-  const cached = rowCache.get(row.id);
-  if (cached !== undefined && cached.key === key) return cached.row;
-  const entry = { key, row };
-  rowCache.set(row.id, entry);
+  if (!blank) rowCache.set(id, { row, now, language });
   return row;
 }
 
@@ -488,40 +468,49 @@ function sameIds(left, right) {
  * @param {object} input
  * @param {Array} input.workspaces - normalized workspace items
  * @param {object} input.byId - session summary map (`list.byId`)
+ * @param {object} [input.sessionIndex] - shared by the consumers of this host snapshot
  * @param {Map|null} input.previousUpdatedAt - last call's `updatedAt`, `null` to prime only
  * @param {object} input.sessionOrder - `prefs.sessionOrder`
  * @returns {{sessionOrder: object, updatedAt: Map<string, number>, changed: boolean}}
  */
-export function promoteSessionOrder({ workspaces, byId, previousUpdatedAt = null, sessionOrder = null }) {
+export function promoteSessionOrder({ workspaces, byId, sessionIndex, previousUpdatedAt = null, sessionOrder = null }) {
   const sessions = byId ?? {};
   const stored = sessionOrder ?? {};
   const stamps = previousUpdatedAt instanceof Map ? previousUpdatedAt : new Map(Object.entries(previousUpdatedAt ?? {}));
   // A page load must not reshuffle every workspace: the first snapshot only primes the stamps.
   const primed = previousUpdatedAt !== null;
   const updatedAt = new Map();
-  for (const [id, session] of Object.entries(sessions)) {
-    updatedAt.set(id, Number.isFinite(session?.updatedAt) ? session.updatedAt : 0);
+  const advanced = new Set();
+  for (const id of sessionIndex?.ids ?? Object.keys(sessions)) {
+    const stamp = sessions[id]?.updatedAt;
+    const valid = Number.isFinite(stamp);
+    updatedAt.set(id, valid ? stamp : 0);
+    if (!primed || !valid) continue;
+    const previous = stamps.get(id);
+    if (previous === undefined || stamp > previous) advanced.add(id);
   }
-  if (!primed) return { sessionOrder: stored, updatedAt, changed: false };
+  // Even an idle snapshot must replace the stamps: a removed id can be new next time.
+  if (!advanced.size) return { sessionOrder: stored, updatedAt, changed: false };
 
-  const pathIndex = buildPathIndex(sessions);
+  const index = sessionIndex ?? createSessionIndex({ workspaces, list: { byId: sessions } });
+  const advancedPaths = new Set();
+  for (const id of advanced) {
+    const key = pathKey(sessions[id].cwd);
+    if (key) advancedPaths.add(key);
+  }
   let changed = false;
   let nextOrder = stored;
   for (const workspace of Array.isArray(workspaces) ? workspaces : []) {
-    const ids = workspaceSessionIds({ workspace, byId: sessions, pathIndex });
-    if (ids.length === 0) continue;
-    const promoted = ids.filter((id) => {
-      const stamp = sessions[id]?.updatedAt;
-      if (!Number.isFinite(stamp)) return false;
-      const previous = stamps.get(id);
-      return previous === undefined || stamp > previous;
-    }).sort((left, right) => (sessions[right]?.updatedAt ?? 0) - (sessions[left]?.updatedAt ?? 0));
+    // A straggler can be active before attachSession. Check both membership routes.
+    if (!advancedPaths.has(pathKey(workspace.path)) && !workspace.sessionIds?.some((id) => advanced.has(id))) continue;
+    const ids = index.idsFor(workspace);
+    const promoted = ids.filter((id) => advanced.has(id))
+      .sort((left, right) => updatedAt.get(right) - updatedAt.get(left));
     // Nothing advanced in this workspace: leave the stored list (or the absence of one) alone, so
     // a workspace the user never dragged is not frozen against the host's own order.
     if (promoted.length === 0) continue;
     const base = orderByManual(ids, stored[workspace.workspaceId] ?? []);
-    const promotedSet = new Set(promoted);
-    const order = [...promoted, ...base.filter((id) => !promotedSet.has(id))];
+    const order = [...promoted, ...base.filter((id) => !advanced.has(id))];
     if (sameIds(order, stored[workspace.workspaceId])) continue;
     if (nextOrder === stored) nextOrder = { ...stored };
     nextOrder[workspace.workspaceId] = order;
@@ -569,7 +558,7 @@ export function workspaceSessionIds({ workspace, byId, pathIndex = null }) {
 
 /**
  * The ids of the virtual 未分组 bucket: no workspace accounts for them and no `cwd` matches a
- * registered workspace path. Same derivation as the tree, exported for the drag baseline.
+ * registered workspace path. The tree and the drag baseline share the same archive filter.
  *
  * By default archived sessions are excluded because they are not live rows. `includeArchived`
  * is for the virtual archived bucket: the host's archive set is global, so an archived session
@@ -578,22 +567,14 @@ export function workspaceSessionIds({ workspace, byId, pathIndex = null }) {
  * @param {object} input
  * @param {Array} input.workspaces - workspace records
  * @param {Record<string, object>} input.byId - session rows
+ * @param {object} [input.sessionIndex] - index of the same list and workspace items
  * @param {Set<string>|null} [input.archived] - global archived ids
  * @param {boolean} [input.includeArchived] - include archived strays as well
  * @returns {string[]} ids in recency order
  */
-export function ungroupedSessionIds({ workspaces, byId, archived = null, includeArchived = false }) {
-  const accounted = new Set();
-  for (const workspace of workspaces ?? []) for (const id of workspace.sessionIds ?? []) accounted.add(id);
-  const paths = new Set((workspaces ?? []).map((workspace) => pathKey(workspace.path)).filter(Boolean));
-  return Object.values(byId ?? {})
-    .filter((session) => session
-      && !isHiddenChild(session)
-      && !accounted.has(session.id)
-      && !paths.has(pathKey(session.cwd))
-      && (includeArchived || !archived?.has?.(session.id)))
-    .sort((left, right) => relativeKey(left.updatedAt) - relativeKey(right.updatedAt))
-    .map((session) => session.id);
+export function ungroupedSessionIds({ workspaces, byId, sessionIndex, archived = null, includeArchived = false }) {
+  const index = sessionIndex ?? createSessionIndex({ workspaces: workspaces ?? [], list: { byId } });
+  return includeArchived ? index.ungroupedIds : index.ungroupedIds.filter((id) => !archived?.has?.(id));
 }
 
 /**
@@ -653,21 +634,72 @@ const sectionCache = new Map();
 const groupCache = new Map();
 
 /**
- * True when a session's own `cwd` resolves to any registered workspace path. Such a session is
- * not a stray even if the host has not accounted it yet: it belongs to a workspace, and the
- * panel shows it under that workspace's header via the straggler rule above.
+ * One index per pair of host snapshots. The rail needs the current id and the activity
+ * watcher needs the ids, but neither needs a full membership pass while idle. Build that
+ * pass on the first request for members and share it across counts, tree and promotion.
+ * Returned arrays are read-only baselines: filtering, pinning and manual order come later.
  */
-function buildPathIndex(byId) {
-  const byPath = new Map();
-  for (const session of Object.values(byId)) {
-    if (!session) continue;
-    const key = pathKey(session.cwd);
-    if (key === '') continue;
-    const list = byPath.get(key);
-    if (list) list.push(session);
-    else byPath.set(key, [session]);
+export function createSessionIndex({ workspaces = [], list, ids = Object.keys(list?.byId ?? {}) }) {
+  const byId = list?.byId ?? {};
+  const members = new Map();
+  const recorded = new Map();
+  const paths = new Map();
+  const pathIndex = new Map();
+  const strays = [];
+  let indexed = false;
+  let ungrouped;
+
+  function indexPaths() {
+    if (indexed) return;
+    for (const workspace of workspaces) {
+      for (const id of workspace.sessionIds ?? []) {
+        if (!recorded.has(id)) recorded.set(id, workspace);
+      }
+      const key = pathKey(workspace.path);
+      if (key && !paths.has(key)) paths.set(key, workspace);
+    }
+    // Many sessions share the exact same cwd. Normalize each spelling only once.
+    const keys = new Map();
+    for (const id of ids) {
+      const session = byId[id];
+      if (!session || isHiddenChild(session)) continue;
+      const cwd = session.cwd;
+      if (!keys.has(cwd)) keys.set(cwd, pathKey(cwd));
+      const key = keys.get(cwd);
+      if (paths.has(key)) {
+        if (!pathIndex.has(key)) pathIndex.set(key, []);
+        pathIndex.get(key).push(session);
+      } else if (!recorded.has(session.id)) {
+        strays.push(session);
+      }
+    }
+    indexed = true;
   }
-  return byPath;
+
+  return {
+    ids,
+    currentSessionId: mainSessionId(list, ids),
+    idsFor(workspace) {
+      indexPaths();
+      const key = workspace.workspaceId;
+      if (!members.has(key)) members.set(key, workspaceSessionIds({ workspace, byId, pathIndex }));
+      return members.get(key);
+    },
+    get ungroupedIds() {
+      indexPaths();
+      return ungrouped ??= strays
+        .sort((left, right) => relativeKey(left.updatedAt) - relativeKey(right.updatedAt))
+        .map((session) => session.id);
+    },
+    workspaceForSession(id, orderedWorkspaces) {
+      // The rail's composer alone must not force indexPaths to run. A custom display
+      // order can also change the first match when two workspaces share a path.
+      if (indexed && !orderedWorkspaces) return recorded.get(id) ?? paths.get(pathKey(byId[id]?.cwd));
+      const candidates = orderedWorkspaces ?? workspaces;
+      return candidates.find((workspace) => workspace.sessionIds?.includes(id))
+        ?? candidates.find((workspace) => samePath(workspace.path, byId[id]?.cwd));
+    },
+  };
 }
 
 /**
@@ -678,26 +710,28 @@ function buildPathIndex(byId) {
  * "Default" and not only by its stored Chinese name. Shared with `locateSessionPlan`, which has to
  * answer "would the query in force hide this row?" without a second, drifting copy of the rule.
  *
- * @param {object} row - built row
- * @param {{title?: string, path?: string}} [workspace] - the owning group
+ * @param {string} title - the displayed session title
+ * @param {{title?: string, path?: string}} workspace - the owning group
+ * @param {string|null} topicName - localized group label
  * @returns {string} lower-cased haystack
  */
-function searchHaystack(row, workspace) {
-  const title = workspace?.title ?? row?.workspaceTitle ?? '';
-  return `${row?.title ?? ''} ${title} ${workspace?.path ?? ''} ${row?.topicName ?? ''}`.toLowerCase();
+function searchHaystack(title, workspace, topicName) {
+  return `${title} ${workspace.title} ${workspace.path ?? ''} ${topicName ?? ''}`.toLowerCase();
 }
 
 /**
  * @param {object} input
  * @param {Array} input.items - `useWorkspaces(s => s.items)`
  * @param {object} input.list - `useSessions(s => s)` snapshot
+ * @param {object} [input.sessionIndex] - index of the same list and workspace items
  * @param {Set|Array} input.archivedIds - registry-global archive set
  * @param {Set|Array} input.pinnedIds
  * @param {object} input.store - panel store (topics/assignments lookups)
  * @param {object} input.prefs - {workspaceFilter, topicFilter, showArchived, collapsedWorkspaces, collapsedTopics}
  * @param {string} input.query - local search text
+ * @param {string[][]} [members] - optional output of ordered member ids per emitted group
  */
-export function buildTree({ items, list, statuses, archivedIds, pinnedIds, topicsOf, assignmentsOf, prefs, query, now }) {
+export function buildTree({ items, list, sessionIndex, statuses, archivedIds, pinnedIds, topicsOf, assignmentsOf, prefs, query, now }, members = null) {
   const workspaces = orderBy(normalizeWorkspaces(items), prefs?.workspaceOrder ?? [], (entry) => entry.workspaceId);
   const archived = toSet(archivedIds);
   const pinned = toSet(pinnedIds);
@@ -706,12 +740,9 @@ export function buildTree({ items, list, statuses, archivedIds, pinnedIds, topic
   const pinnedRank = new Map();
   [...pinned].forEach((id, index) => pinnedRank.set(id, index));
   const byId = list?.byId ?? {};
-  const current = mainSessionId(list);
-  // One cwd -> sessions index for the whole build. Scanning every session once per workspace
-  // made a build O(workspaces × sessions), which is paid on every search keystroke.
-  const sessionsByPath = buildPathIndex(byId);
-  // Minute-quantized: the label's own precision is minutes, so a tick inside the same minute
-  // must produce identical row fingerprints (and therefore zero re-renders).
+  const index = sessionIndex ?? createSessionIndex({ workspaces, list });
+  const current = index.currentSessionId;
+  // The panel's clock has minute precision. Reuse labels across updates in the same minute.
   const minuteNow = Number.isFinite(now) ? Math.floor(now / 60_000) * 60_000 : Date.now();
   const search = String(query ?? '').trim().toLowerCase();
   const workspaceFilter = prefs?.workspaceFilter ?? null;
@@ -736,6 +767,17 @@ export function buildTree({ items, list, statuses, archivedIds, pinnedIds, topic
   const groups = [];
   let matched = 0;
   let truncated = false;
+  // Check the localized labels before formatting times, reading statuses and caching rows.
+  // Only an actual extra match proves the result was truncated.
+  const matches = (title, workspace, topicName) => {
+    if (!searchHaystack(title, workspace, topicName).includes(search)) return false;
+    if (matched >= SEARCH_RESULT_LIMIT) {
+      truncated = true;
+      return false;
+    }
+    matched += 1;
+    return true;
+  };
   // Native order: the provisional New Session leads, then pinned rows in host pin order,
   // then everything else in its existing (manual or recency) order.
   const unpinnedRank = Number.MAX_SAFE_INTEGER;
@@ -765,7 +807,7 @@ export function buildTree({ items, list, statuses, archivedIds, pinnedIds, topic
     // The same derivation the panel's drag handler uses (`workspaceSessionIds`): the workspace
     // account first, then cwd-matched stragglers by recency. A drag baseline that disagreed with
     // this order is what made the second drag of a row land somewhere else than the pointer.
-    const orderedIds = workspaceSessionIds({ workspace, byId, pathIndex: sessionsByPath });
+    const orderedIds = index.idsFor(workspace);
     // A drag inside a workspace reorders its sessions; the manual list is a permutation of the
     // ids it names, so a session created later keeps the host's position (it does not sink).
     const manualSessions = prefs?.sessionOrder?.[workspace.workspaceId];
@@ -784,7 +826,14 @@ export function buildTree({ items, list, statuses, archivedIds, pinnedIds, topic
       // A topic filter means "only this folder" — archived rows stay only when they belong
       // to that topic, so the bucket never shows unrelated history.
       if (topicFilter && topic?.id !== topicFilter) continue;
-      const row = makeRow(session, {
+      const title = sessionTitle(session);
+      const topicName = topic ? topicLabel(topic) : null;
+      if (search && !matches(title, workspace, topicName)) {
+        if (truncated) break;
+        continue;
+      }
+      rows.push(makeRow(session, {
+        title,
         current,
         archived,
         pinned,
@@ -793,20 +842,9 @@ export function buildTree({ items, list, statuses, archivedIds, pinnedIds, topic
         workspaceId: workspace.workspaceId,
         workspaceTitle: workspace.title,
         topicId: topic?.id ?? DEFAULT_TOPIC_ID,
-        topicName: topic ? topicLabel(topic) : null,
+        topicName,
         topicEmoji: topic?.emoji ?? '',
-      });
-      if (search) {
-        // The visible labels are localized (`topicLabel`), so search matches what is on screen:
-        // the English UI finds the default group by "Default", not only by its stored Chinese name.
-        if (!searchHaystack(row, workspace).includes(search)) continue;
-        if (matched >= SEARCH_RESULT_LIMIT) {
-          truncated = true;
-          break;
-        }
-        matched += 1;
-      }
-      rows.push(row);
+      }));
     }
 
     // Native order: the provisional New Session leads, then pinned rows in host pin order,
@@ -859,6 +897,8 @@ export function buildTree({ items, list, statuses, archivedIds, pinnedIds, topic
     // A search that matched nothing in this workspace must not leave an empty header behind;
     // with one header per workspace the "no matches" state would otherwise be unreachable.
     if (search && sections.length === 0) continue;
+    // The workspace overview uses manual order before pinning, including filtered rows.
+    members?.push(finalIds);
     const workspaceStatus = aggregateMembers(finalIds, {
       byId,
       archived,
@@ -885,23 +925,14 @@ export function buildTree({ items, list, statuses, archivedIds, pinnedIds, topic
   // workspace order. Live strays hang directly off the group header; archived strays need
   // their own bucket here too — the host archive set is global, and without this bucket an
   // archived session with no workspace disappears from the panel with no way to unarchive it.
-  if (!workspaceFilter && !topicFilter) {
-    // Same derivation the panel's drag handler uses for this bucket (`ungroupedSessionIds`).
+  if (!truncated && !workspaceFilter && !topicFilter) {
     const idOrder = prefs?.sessionOrder?.[UNGROUPED_WORKSPACE_ID];
-    const orderedStrays = orderBy(
-      ungroupedSessionIds({ workspaces, byId, archived }),
-      idOrder,
-      (id) => id,
-    );
+    const orderedStrays = orderBy(ungroupedSessionIds({ sessionIndex: index, archived }), idOrder);
     const archivedStrays = showArchived
-      ? orderBy(
-        ungroupedSessionIds({ workspaces, byId, archived, includeArchived: true })
-          .filter((id) => archived?.has?.(id)),
-        idOrder,
-        (id) => id,
-      )
+      ? orderBy(index.ungroupedIds.filter((id) => archived.has(id)), idOrder)
       : [];
     const defaultName = t('topic.default');
+    const ungrouped = { title: t('group.ungrouped'), path: '' };
     const rows = [];
     const archivedRows = [];
     const collect = (ids, archivedSection) => {
@@ -911,27 +942,21 @@ export function buildTree({ items, list, statuses, archivedIds, pinnedIds, topic
         if (!session) continue;
         if (isHiddenChild(session)) continue;
         if (session.blank && id !== current) continue;
+        const title = sessionTitle(session);
+        if (search && !matches(title, ungrouped, defaultName)) continue;
         const row = makeRow(session, {
+          title,
           current,
           archived,
           pinned,
           statuses,
           now: minuteNow,
           workspaceId: UNGROUPED_WORKSPACE_ID,
-          workspaceTitle: t('group.ungrouped'),
+          workspaceTitle: ungrouped.title,
           topicId: DEFAULT_TOPIC_ID,
           topicName: defaultName,
           topicEmoji: '',
         });
-        if (search) {
-          // 未分组 has no path; its group label is the localized bucket name.
-          if (!searchHaystack(row, { title: t('group.ungrouped'), path: '' }).includes(search)) continue;
-          if (matched >= SEARCH_RESULT_LIMIT) {
-            truncated = true;
-            break;
-          }
-          matched += 1;
-        }
         (archivedSection ? archivedRows : rows).push(row);
       }
     };
@@ -972,6 +997,8 @@ export function buildTree({ items, list, statuses, archivedIds, pinnedIds, topic
           total: archivedRows.length,
         }, SECTION_SCALARS, 'rows'));
       }
+      // Archived strays also have updatable rows. aggregateMembers skips archived ids.
+      members?.push(archivedStrays.length ? orderedStrays.concat(archivedStrays) : orderedStrays);
       const workspaceStatus = aggregateMembers(orderedStrays, {
         byId,
         archived,
@@ -980,7 +1007,7 @@ export function buildTree({ items, list, statuses, archivedIds, pinnedIds, topic
       });
       groups.push(stabilize(groupCache, UNGROUPED_WORKSPACE_ID, {
         workspaceId: UNGROUPED_WORKSPACE_ID,
-        title: t('group.ungrouped'),
+        title: ungrouped.title,
         path: '',
         sections,
         status: workspaceStatus.state,
@@ -997,16 +1024,8 @@ export function buildTree({ items, list, statuses, archivedIds, pinnedIds, topic
 
   // The tinted folder is the one the user is looking at: the explicit workspace filter when
   // one is set, otherwise the workspace that owns the session on screen (native behaviour).
-  let currentWorkspaceId = null;
-  if (current) {
-    const owner = workspaces.find((workspace) => (workspace.sessionIds ?? []).includes(current));
-    if (owner) currentWorkspaceId = owner.workspaceId;
-    else if (byId[current]?.cwd) {
-      const byPath = workspaces.find((workspace) => samePath(workspace.path, byId[current].cwd));
-      if (byPath) currentWorkspaceId = byPath.workspaceId;
-    }
-  }
-  const highlightedWorkspaceId = workspaceFilter ?? currentWorkspaceId;
+  const ordered = prefs?.workspaceOrder?.length ? workspaces : undefined;
+  const highlightedWorkspaceId = workspaceFilter ?? (current ? index.workspaceForSession(current, ordered)?.workspaceId : null) ?? null;
 
   // A closed workspace or a deleted topic must not leave a cached row/section/group behind:
   // the module lives as long as the page, so anything unmatched here would never be freed.
@@ -1024,6 +1043,144 @@ export function buildTree({ items, list, statuses, archivedIds, pinnedIds, topic
   pruneCache(rowCache, liveRowIds);
 
   return { groups, search, truncated, matched, currentSessionId: current, currentWorkspaceId: highlightedWorkspaceId };
+}
+
+// Usually one owner. A recorded workspace and a cwd match (or two matching paths)
+// can display the same session in different groups.
+function indexOwners(members) {
+  const owners = new Map();
+  members.forEach((ids, index) => {
+    for (const id of ids) {
+      const owner = owners.get(id);
+      if (owner === undefined) owners.set(id, index);
+      else if (typeof owner === 'number') owners.set(id, new Set([owner, index]));
+      else owner.add(index);
+    }
+  });
+  return owners;
+}
+
+// Copy only the fields the model reads. A host can reuse a status object or its
+// nested pendingInteraction in a new Map. A removed entry restores session.running.
+function statusSnapshot(statuses, byId) {
+  const snapshot = new Map();
+  if (statuses) {
+    for (const [id, status] of statuses) {
+      const session = byId[id];
+      if (!session) continue;
+      const fallback = Boolean(session.running);
+      const fields = statusFields(status, fallback);
+      // A dense catalog can include thousands of idle sessions. Absence has exactly
+      // the same meaning as an explicit entry that agrees with the fallback.
+      if (fields.running !== fallback || fields.completed || fields.pendingKind) snapshot.set(id, fields);
+    }
+  }
+  return snapshot;
+}
+
+function changedStatusIds(before, after) {
+  const ids = new Set();
+  for (const [id, next] of after) {
+    const old = before.get(id);
+    if (!old || old.running !== next.running || old.completed !== next.completed || old.pendingKind !== next.pendingKind) {
+      ids.add(id);
+    }
+  }
+  for (const id of before.keys()) if (!after.has(id)) ids.add(id);
+  return ids;
+}
+
+function affectedGroups(ids, owners) {
+  const groups = new Set();
+  for (const id of ids) {
+    const owner = owners.get(id);
+    if (typeof owner === 'number') groups.add(owner);
+    else if (owner) {
+      for (const index of owner) groups.add(index);
+    }
+  }
+  return groups;
+}
+
+function refreshGroup(group, members, changed, previousTime, context) {
+  const tick = previousTime !== context.now;
+  let sections = group.sections;
+  for (let i = 0; i < group.sections.length; i++) {
+    const section = group.sections[i];
+    let rows = section.rows;
+    for (let j = 0; j < rows.length; j++) {
+      const row = rows[j];
+      const timeChanged = tick && relativeTimeChanged(row.updatedAt, previousTime, context.now);
+      if (!timeChanged && !changed?.has(row.id)) continue;
+      // Reuse the resolved title and placement. The context supplies the current
+      // status table, clock and membership sets expected by makeRow.
+      const next = makeRow(context.byId[row.id], { ...row, ...context });
+      if (next === row) continue;
+      if (rows === section.rows) rows = rows.slice();
+      rows[j] = next;
+    }
+    if (rows === section.rows) continue;
+    const next = { ...section, rows };
+    if (changed && section.kind !== 'archived') {
+      const status = aggregateStatus(rows);
+      next.status = status.state;
+      next.statusKind = status.kind;
+    }
+    if (sections === group.sections) sections = sections.slice();
+    const key = `${group.workspaceId}:${section.kind === 'archived' ? 'archived' : section.id}`;
+    sections[i] = stabilize(sectionCache, key, next, SECTION_SCALARS, 'rows');
+  }
+  if (!changed && sections === group.sections) return group;
+  // A hidden warning can change the overview even if no visible section changed.
+  const { state: status, kind: statusKind } = changed
+    ? aggregateMembers(members, context)
+    : { state: group.status, kind: group.statusKind };
+  if (sections === group.sections && status === group.status && statusKind === group.statusKind) return group;
+  const next = { ...group, sections, status, statusKind };
+  return stabilize(groupCache, group.workspaceId, next, GROUP_SCALARS, 'sections');
+}
+
+/**
+ * One projection per immutable set of structural inputs. The panel replaces it on any
+ * change to membership, grouping, filters or order. Status and clock updates cannot
+ * move rows, so they only copy changed paths, retaining the last tree and no history.
+ */
+export function createTreeProjection(input) {
+  const byId = input.list?.byId ?? {};
+  const archived = toSet(input.archivedIds);
+  const pinned = toSet(input.pinnedIds);
+  let tree, members, owners, previousStatuses, previousTime, language;
+  return ({ statuses, now }) => {
+    const time = Math.floor((Number.isFinite(now) ? now : Date.now()) / 60_000) * 60_000;
+    // The host supplies a Map. Legacy get-only adapters cannot enumerate removals.
+    const snapshot = statuses == null || statuses instanceof Map ? statusSnapshot(statuses, byId) : null;
+    if (!snapshot || !previousStatuses || language !== getLanguage()) {
+      members = snapshot ? [] : null;
+      owners = null;
+      tree = buildTree({ ...input, archivedIds: archived, pinnedIds: pinned, statuses, now: time }, members);
+      language = getLanguage();
+    } else {
+      const ids = changedStatusIds(previousStatuses, snapshot);
+      // Many structural snapshots are replaced before a status update arrives.
+      // Only the first real change needs to index their ordered member lists.
+      if (ids.size) owners ??= indexOwners(members);
+      const affected = ids.size ? affectedGroups(ids, owners) : null;
+      const context = { byId, archived, pinned, statuses, now: time, current: tree.currentSessionId };
+      let groups = tree.groups;
+      for (let i = 0; i < groups.length; i++) {
+        const changed = affected?.has(i) ? ids : null;
+        if (!changed && time === previousTime) continue;
+        const next = refreshGroup(groups[i], members[i], changed, previousTime, context);
+        if (next === groups[i]) continue;
+        if (groups === tree.groups) groups = groups.slice();
+        groups[i] = next;
+      }
+      if (groups !== tree.groups) tree = { ...tree, groups };
+    }
+    previousStatuses = snapshot;
+    previousTime = time;
+    return tree;
+  };
 }
 
 /**
@@ -1082,8 +1239,8 @@ function findSessionRow(groups, id) {
  *   needsReveal?: boolean, hiddenSearch?: boolean, hiddenFilter?: boolean,
  *   hiddenArchived?: boolean, hiddenLimit?: boolean}}
  */
-export function locateSessionPlan({ tree, items, list, statuses, archivedIds, pinnedIds, topicsOf, assignmentsOf, prefs, now, currentId = null }) {
-  const sessionId = currentId ?? tree?.currentSessionId ?? mainSessionId(list) ?? null;
+export function locateSessionPlan({ tree, items, list, sessionIndex, statuses, archivedIds, pinnedIds, topicsOf, assignmentsOf, prefs, now, currentId = null }) {
+  const sessionId = currentId ?? tree?.currentSessionId ?? sessionIndex?.currentSessionId ?? mainSessionId(list) ?? null;
   if (!sessionId) return { found: false, reason: 'no-current', sessionId: null };
   const session = list?.byId?.[sessionId];
   if (!session) return { found: false, reason: 'unknown', sessionId };
@@ -1094,6 +1251,7 @@ export function locateSessionPlan({ tree, items, list, statuses, archivedIds, pi
   const wide = buildTree({
     items,
     list,
+    sessionIndex,
     statuses,
     archivedIds,
     pinnedIds,
@@ -1124,7 +1282,7 @@ export function locateSessionPlan({ tree, items, list, statuses, archivedIds, pi
   const topicFilter = prefs?.topicFilter ?? null;
   // Each reason is attributed on its own: clearing a filter that was not hiding the row (or
   // switching 已归档 on for an unarchived one) would rewrite a choice the user did make.
-  const matchesQuery = Boolean(query) && searchHaystack(where.row, where.group).includes(query);
+  const matchesQuery = Boolean(query) && searchHaystack(where.row.title, where.group, where.row.topicName).includes(query);
   const hiddenSearch = hidden && Boolean(query) && !matchesQuery;
   // The tree scopes a topic filter to exactly one workspace (`topicOwner ?? workspaceFilter`), so
   // the attribution has to compare against that scope, not just the filter id: a document that
@@ -1187,13 +1345,13 @@ export function buildWorkspaceList({ items }) {
  * list publish rebuilt a `byId` path index and walked every workspace's sessions to feed a
  * component that was not mounted.
  */
-export function withWorkspaceCounts({ workspaces, list, archivedIds }) {
+export function withWorkspaceCounts({ workspaces, list, archivedIds, sessionIndex }) {
   const archived = toSet(archivedIds);
   const byId = list?.byId ?? {};
-  const current = mainSessionId(list);
-  const pathIndex = buildPathIndex(byId);
+  const index = sessionIndex ?? createSessionIndex({ workspaces, list });
+  const current = index.currentSessionId;
   return workspaces.map((workspace) => {
-    const ids = workspaceSessionIds({ workspace, byId, pathIndex });
+    const ids = index.idsFor(workspace);
     let visibleCount = 0;
     let archivedCount = 0;
     for (const id of ids) {

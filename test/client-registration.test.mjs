@@ -57,7 +57,8 @@ test('the stylesheet is tagged with the same id the loader files it under', () =
   // Minification may rename both constants, so verify their use rather than their source names.
   const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const declaration = (value) => {
-    const match = source.match(new RegExp(`\\b([A-Za-z_$][\\w$]*)\\s*=\\s*"${escape(value)}"`));
+    // A word boundary would drop the leading $ from a minified name like $r.
+    const match = source.match(new RegExp(`(?<![\\w$])([A-Za-z_$][\\w$]*)\\s*=\\s*"${escape(value)}"`));
     assert.ok(match, `the bundle must carry the "${value}" constant`);
     return match[1];
   };

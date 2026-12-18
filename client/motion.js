@@ -18,6 +18,48 @@ export const ROW_GLIDE_MS = 200;
 /** Outermost first: the first level whose order changed is the one that animates. */
 export const MOTION_LEVELS = ['workspace', 'topic', 'session'];
 
+/** The default topic id is shared by all workspaces. */
+export function sectionMotionKey(group, section) {
+  return `${group.workspaceId}:${section.kind}:${section.id ?? ''}`;
+}
+
+// An update to a single status replaces its group and section. Check ids only
+// along those changed branches before allocating any of the flat key lists.
+function sameOrder(before, after) {
+  if (!before || before.length !== after.length) return false;
+  return after.every((group, i) => {
+    const old = before[i];
+    if (old === group) return true;
+    if (old.workspaceId !== group.workspaceId || old.sections.length !== group.sections.length) return false;
+    return group.sections.every((section, j) => {
+      const prior = old.sections[j];
+      if (prior === section) return true;
+      return prior.id === section.id && prior.kind === section.kind && prior.rows.length === section.rows.length
+        && section.rows.every((row, k) => row.id === prior.rows[k].id);
+    });
+  });
+}
+
+/** Per mounted tree, retain just the most recent projection and its key lists. */
+export function createMotionKeys() {
+  let previous;
+  let keys;
+  return (groups) => {
+    if (!sameOrder(previous, groups)) {
+      keys = { workspace: [], topic: [], session: [] };
+      for (const group of groups) {
+        keys.workspace.push(group.workspaceId);
+        for (const section of group.sections) {
+          keys.topic.push(sectionMotionKey(group, section));
+          for (const row of section.rows) keys.session.push(row.id);
+        }
+      }
+    }
+    previous = groups;
+    return keys;
+  };
+}
+
 /**
  * The outermost level whose rows kept their keys but changed order, or `null`.
  *
@@ -26,7 +68,7 @@ export const MOTION_LEVELS = ['workspace', 'topic', 'session'];
  * applied to the six group containers.
  */
 export function candidateLevel(previous, next) {
-  if (!previous || !next) return null;
+  if (!previous || !next || previous === next) return null;
   for (const level of MOTION_LEVELS) {
     const before = previous[level] ?? [];
     const after = next[level] ?? [];

@@ -11,26 +11,22 @@ import { cx, Icon, IconButton, Checkbox, IconCaret, IconFolderOpen, IconFolderCl
 import { SessionRow } from './session-row.jsx';
 import { beginDrag, currentDrag, endDrag, evaluateDrop, readDragPayload, writeDragPayload } from './dnd.js';
 import { RowMotion } from './row-motion.jsx';
-import { pendingStatusLabel, REVEAL_LIMIT, selectableIds } from './model.js';
+import { pendingStatusLabel, REVEAL_LIMIT } from './model.js';
+import { createMotionKeys, sectionMotionKey } from './motion.js';
+import { sectionKey, sectionScheduleCounts, workspaceScope } from './tree-view.js';
 import { isComposing } from './keyboard.js';
 import { t } from './i18n.js';
 
 export { REVEAL_LIMIT };
 
-/** The key a bucket's reveal state is filed under (`collapse` uses the same composite key). */
-export function sectionKey(group, section) {
-  return section.kind === 'archived' ? `${group.workspaceId}:archived` : `${group.workspaceId}:${section.id}`;
-}
-
-/**
- * A selection snapshot for a section with nothing selected.
- *
- * Every `Section` is memoized, so passing the one global `Set` made each checkbox toggle a new
- * prop for every group in the tree and rebuilt the whole list. An empty section gets this
- * constant instead: its identity never changes, so only the sections that actually gained or
- * lost a selected row re-render.
- */
 const EMPTY_SELECTED = new Set();
+
+function countSelected(ids, selected) {
+  if (!selected.size) return 0;
+  let count = 0;
+  for (const id of ids) if (selected.has(id)) count += 1;
+  return count;
+}
 
 function sectionLabel(section) {
   if (section.kind === 'archived') return t('topic.archived');
@@ -97,15 +93,14 @@ function targetOf(section, group) {
   return { workspaceId: group.workspaceId, topicId: section.kind === 'topic' ? section.id : null };
 }
 
-/**
- * The identity `row-motion.jsx` files a row under. Topic ids are only unique inside their
- * workspace (`tp_default` exists in every one), so the owner is part of the key.
- */
-function sectionMotionKey(group, section) {
-  return `${group.workspaceId}:${section.kind}:${section.id ?? ''}`;
-}
-
-function GroupHeader({ group, selectMode, selectionCount, groupIds, groupHidden = 0, allSelected, onToggleGroup, onToggleCollapse, onMenu, onNewSession, isActiveWorkspace, menuOpen = false, reorder }) {
+const GroupHeader = React.memo(function GroupHeader({
+  group, selectMode, selectionCount, scope, onSelectMany, onToggleWorkspaceCollapse,
+  onMenu, onNewSession, isActiveWorkspace, menuOpen = false, reorder,
+}) {
+  const groupIds = scope?.visible ?? [];
+  const groupHidden = scope?.hidden ?? 0;
+  const allSelected = selectionCount === groupIds.length;
+  const onToggleCollapse = () => onToggleWorkspaceCollapse(group.workspaceId);
   const hint = reorder?.hint;
   const virtual = Boolean(group.virtual);
   const statusLabel = statusText(group.status, group.statusKind);
@@ -163,7 +158,7 @@ function GroupHeader({ group, selectMode, selectionCount, groupIds, groupHidden 
               checked={groupIds.length > 0 && allSelected}
               indeterminate={selectionCount > 0 && !allSelected}
               disabled={groupIds.length === 0}
-              onChange={onToggleGroup}
+              onChange={() => onSelectMany(groupIds, !allSelected)}
               label={groupHidden > 0
                 ? t('topic.selectAllShown', { name: group.title, shown: groupIds.length, hidden: groupHidden })
                 : t('topic.selectAll', { name: group.title })}
@@ -209,7 +204,7 @@ function GroupHeader({ group, selectMode, selectionCount, groupIds, groupHidden 
       </span>
     </div>
   );
-}
+});
 
 function SectionHeader({ section, group, selectMode, selectedIds, onToggleCollapse, onToggleSection, onMenu, onFilter, onNewSession, onDropSessions, onRename, reorder, scopeIds = [], hidden = 0, highlighted = false, menuOpen = false }) {
   // `scopeIds` is the section's visible scope — `model.selectableIds` is the one derivation every
@@ -219,7 +214,7 @@ function SectionHeader({ section, group, selectMode, selectedIds, onToggleCollap
   // rendered, and a batch delete then targeted them. An empty default keeps a mis-wired call
   // site harmless instead of dangerous.
   const ids = scopeIds;
-  const selectedCount = ids.filter((id) => selectedIds.has(id)).length;
+  const selectedCount = selectMode ? countSelected(ids, selectedIds) : 0;
   const [dropState, setDropState] = React.useState('idle');
   const [editing, setEditing] = React.useState(false);
   const [draft, setDraft] = React.useState(section.name ?? '');
@@ -446,7 +441,15 @@ function SectionHeader({ section, group, selectMode, selectedIds, onToggleCollap
   );
 }
 
-const Section = React.memo(function Section({ section, group, schedules, selectMode, selectedIds, query, revealed, highlighted, locatedId = null, menuOpen = false, menuSessionId = null, onToggleReveal, onOpenSession, onToggleSelection, onMenu, onArchive, onPin, onRenameSession, onHint, onHintEnd, onToggleWorkspaceCollapse, onToggleTopicCollapse, onSelectMany, onFilter, onNewSessionInTopic, onDropSessions, onRename, onDropOnRow, reorder, focusing = false, collapseDelay = 0 }) {
+const Section = React.memo(function Section({
+  section, workspaceId, path, virtual, language, scheduleCounts, scope, selectMode, selectedIds,
+  query, revealed, highlighted, locatedId = null, menuOpen = false, menuSessionId = null,
+  onToggleReveal, onOpenSession, onToggleSelection, onMenu, onArchive, onPin, onRenameSession,
+  onHint, onHintEnd, onToggleWorkspaceCollapse, onToggleTopicCollapse, onSelectMany, onFilter,
+  onNewSessionInTopic, onDropSessions, onRename, onDropOnRow, reorder, focusing = false, collapseDelay = 0,
+}) {
+  // The topic menu needs the path and id, never the parent group's other sections.
+  const group = { workspaceId, path, virtual };
   // Selecting is about existing records; hide the provisional New Session placeholder while
   // the batch toolbar is active instead of offering a checkbox that cannot do anything.
   const rows = selectMode ? section.rows.filter((row) => !row.blank) : section.rows;
@@ -460,16 +463,14 @@ const Section = React.memo(function Section({ section, group, schedules, selectM
     if (section.kind === 'topic') onToggleTopicCollapse(collapseKey);
     else onToggleWorkspaceCollapse(collapseKey);
   }, [section.kind, collapseKey, onToggleTopicCollapse, onToggleWorkspaceCollapse]);
-  // The same derivation the panel's menus and toolbar use (model.selectableIds), so the
-  // header checkbox can never select a different set than "select all" in the ⋯ menu.
-  const scope = React.useMemo(() => selectableIds(section, { revealed }), [section, revealed]);
+
   const onToggleSection = React.useCallback(
     (ids, deselect) => onSelectMany(ids, !deselect),
     [onSelectMany],
   );
   const onNewSession = React.useCallback(
-    () => onNewSessionInTopic?.(group.workspaceId, section.id),
-    [onNewSessionInTopic, group.workspaceId, section.id],
+    () => onNewSessionInTopic?.(workspaceId, section.id),
+    [onNewSessionInTopic, workspaceId, section.id],
   );
   // One stable handler for every row instead of a fresh arrow inside the map: `SessionRow`
   // is memoized, and an inline `onDragStart` made each row's props new on every render.
@@ -485,7 +486,8 @@ const Section = React.memo(function Section({ section, group, schedules, selectM
         <SessionRow
           key={row.id}
           row={row}
-          schedule={schedules?.get?.(row.id) ?? null}
+          language={language}
+          scheduleCount={scheduleCounts?.get(row.id) ?? 0}
           query={query}
           selectMode={selectMode}
           selected={selectedIds.has(row.id)}
@@ -533,8 +535,8 @@ const Section = React.memo(function Section({ section, group, schedules, selectM
         group={group}
         selectMode={selectMode}
         selectedIds={selectedIds}
-        scopeIds={scope.visible}
-        hidden={scope.hidden.length}
+        scopeIds={scope?.visible}
+        hidden={scope?.hidden.length}
         highlighted={highlighted}
         menuOpen={menuOpen}
         onToggleCollapse={onToggleCollapse}
@@ -551,9 +553,13 @@ const Section = React.memo(function Section({ section, group, schedules, selectM
   );
 });
 
-export function TopicTree({
+export const TopicTree = React.memo(function TopicTree({
   tree,
-  prefs,
+  // Pass the locale through each memo boundary. Controls translated by t() can
+  // change even when the model's title and time label stay identical.
+  language,
+  selectMode,
+  revealedBuckets,
   reveal,
   located,
   /**
@@ -562,7 +568,8 @@ export function TopicTree({
    * so the strip and the fill still say which record the commands belong to.
    */
   menuOwner = null,
-  selection,
+  selectedIds,
+  selectionBySection,
   schedules,
   onOpenSession,
   onMenu,
@@ -585,48 +592,8 @@ export function TopicTree({
   reorder,
   currentWorkspaceId,
 }) {
-  const selectedIds = React.useMemo(() => new Set(selection), [selection]);
-  /**
-   * Selection, projected onto each section.
-   *
-   * `selectedIds` changes identity on every toggle, so handing it to every memoized `Section`
-   * rebuilt all of them. This cache keeps one Set per section and reuses it while the section's
-   * selected ids are unchanged, which confines the re-render to the buckets a toggle touched.
-   * The key is the stabilized section object, so a rebuild that reuses its sections keeps the
-   * cached sets too.
-   */
-  const selectionCache = React.useRef(new WeakMap());
-  const selectionBySection = React.useMemo(() => {
-    // Nothing selected is the common case (every search and status refresh); do not walk the
-    // whole tree just to hand every section the same empty set.
-    if (selectedIds.size === 0) return null;
-    const map = new Map();
-    const cache = selectionCache.current;
-    for (const group of tree.groups) {
-      for (const section of group.sections) {
-        let ids = null;
-        for (const row of section.rows) {
-          if (!selectedIds.has(row.id)) continue;
-          if (ids === null) ids = [];
-          ids.push(row.id);
-        }
-        if (ids === null) {
-          map.set(section, EMPTY_SELECTED);
-          continue;
-        }
-        const cached = cache.get(section);
-        if (cached && cached.ids.length === ids.length && cached.ids.every((id, index) => id === ids[index])) {
-          map.set(section, cached.set);
-        } else {
-          const set = new Set(ids);
-          cache.set(section, { ids, set });
-          map.set(section, set);
-        }
-      }
-    }
-    return map;
-  }, [tree, selectedIds]);
-  const selectMode = Boolean(prefs.selectMode);
+  const motionKeysFor = React.useMemo(createMotionKeys, []);
+  const motionKeys = React.useMemo(() => motionKeysFor(tree.groups), [motionKeysFor, tree]);
   /**
    * The open menu's owner, split into the three keys the rows compare against. A session menu
    * only reaches the section that actually holds the row (`menuSessionId`), so opening it does
@@ -636,15 +603,7 @@ export function TopicTree({
   const menuTopicId = menuOwner?.type === 'topic' ? menuOwner.id : null;
   const menuTopicWorkspaceId = menuOwner?.type === 'topic' ? menuOwner.workspaceId : null;
   const menuSessionId = menuOwner?.type === 'session' ? menuOwner.id : null;
-  /**
-   * Buckets the user expanded past `REVEAL_LIMIT`.
-   *
-   * Reveal lives in preferences rather than component state because selection depends on it:
-   * the grouping menus in the panel must derive the same selectable set the tree rendered, and
-   * a set stored inside `Section` was invisible to them (that is how the three entry points
-   * came to disagree). Keyed by `sectionKey`, the same composite key collapse uses.
-   */
-  const revealedBuckets = React.useMemo(() => new Set(prefs.revealedBuckets ?? []), [prefs.revealedBuckets]);
+
   /**
    * The row being dragged, if any.
    *
@@ -669,28 +628,15 @@ export function TopicTree({
   const focusGroupIndex = focusLevel === 'workspace'
     ? tree.groups.findIndex((group) => group.workspaceId === focus.id)
     : -1;
-  const lastRealWorkspace = [...tree.groups].reverse().find((group) => !group.virtual) ?? null;
+  const lastRealWorkspace = focusLevel === 'workspace'
+    ? [...tree.groups].reverse().find((group) => !group.virtual)
+    : null;
   // With the virtual 未分组 group trailing the list, a workspace drag grows the end target
   // with a strip directly above it: that is the native "drop just before 未分组" position.
   const workspaceTail = focus?.level === 'workspace'
     && tree.groups.some((group) => group.virtual)
     && lastRealWorkspace
     && lastRealWorkspace.workspaceId !== focus.id;
-  /**
-   * The rendered order of every level, for `RowMotion`. React already knows this; handing it
-   * over lets the glide skip its layout reads on every ordinary render.
-   */
-  const motionKeys = React.useMemo(() => {
-    const keys = { workspace: [], topic: [], session: [] };
-    for (const group of tree.groups) {
-      keys.workspace.push(group.workspaceId);
-      for (const section of group.sections) {
-        keys.topic.push(sectionMotionKey(group, section));
-        for (const row of section.rows) keys.session.push(row.id);
-      }
-    }
-    return keys;
-  }, [tree]);
 
   if (tree.groups.length === 0) {
     return (
@@ -710,16 +656,14 @@ export function TopicTree({
     >
       {tree.truncated ? <div className="dts-note">{t('search.limit', { n: tree.matched })}</div> : null}
       {tree.groups.map((group, groupIndex) => {
-        // The same scope the section headers and the panel menus use: a workspace-level
-        // "select all" can no longer reach rows the tree never mounted.
-        const groupScope = group.sections.map((section) => selectableIds(section, { revealed: revealedBuckets.has(sectionKey(group, section)) }));
-        const groupIds = groupScope.flatMap((scope) => scope.visible);
-        const groupHidden = groupScope.reduce((total, scope) => total + scope.hidden.length, 0);
-        const groupSelected = groupIds.filter((id) => selectedIds.has(id)).length;
-        const topics = group.sections.filter((section) => section.kind === 'topic');
-        const lastTopic = topics[topics.length - 1] ?? null;
+        // Outside batch mode a menu derives its scope only when invoked.
+        const scope = selectMode ? workspaceScope(group, revealedBuckets) : null;
+        const groupSelected = scope ? countSelected(scope.visible, selectedIds) : 0;
+        const draggingHere = (focusLevel === 'topic' || focusLevel === 'session') && group.workspaceId === focus.workspaceId;
+        const topics = draggingHere ? group.sections.filter((section) => section.kind === 'topic') : null;
+        const lastTopic = topics?.[topics.length - 1];
         // Where the dragged row sits in this group, so the fold can start next to it.
-        const focusTopicIndex = focusTopicId && group.workspaceId === focus.workspaceId
+        const focusTopicIndex = focusTopicId && draggingHere
           ? topics.findIndex((topic) => topic.id === focusTopicId)
           : -1;
         // While a workspace is dragged, every workspace folds away — the dragged one included,
@@ -747,95 +691,91 @@ export function TopicTree({
               data-dts-motion="workspace"
               data-dts-key={group.workspaceId}
             >
-              {/* GroupHeader is not memoized, so its inline handlers cost one element each
-                  rather than one subtree: rebuilding them here is cheaper than threading
-                  stable callbacks through the group map. */}
               <GroupHeader
-              group={shownGroup}
-              isActiveWorkspace={group.workspaceId === currentWorkspaceId}
-              selectMode={selectMode}
-              selectionCount={groupSelected}
-              groupIds={groupIds}
-              groupHidden={groupHidden}
-              allSelected={groupIds.length > 0 && groupSelected === groupIds.length}
-              menuOpen={Boolean(menuWorkspaceId) && menuWorkspaceId === group.workspaceId}
-              onToggleGroup={() => {
-                if (groupSelected === groupIds.length) onSelectMany(groupIds, false);
-                else onSelectMany(groupIds, true);
-              }}
-              onToggleCollapse={() => onToggleWorkspaceCollapse(group.workspaceId)}
-              onNewSession={onNewSession}
-              onMenu={onMenu}
-              reorder={reorder}
-            />
-            <Collapse open={!groupCollapsed} delay={groupDelay} focusing={focusGroup}>
-              <div className="dts-group__body">
-                {group.sections.map((section) => {
-                  // A topic drag folds the topics of its own workspace — the dragged one too, so
-                  // its body stops covering the headers it is aimed at. A session drag folds the
-                  // other topics so a far group stays reachable, while the source topic keeps the
-                  // rows that make up the reorder area.
-                  const focusSection = (focusLevel === 'topic' || focusLevel === 'session')
-                    && group.workspaceId === focus.workspaceId
-                    && section.kind === 'topic'
-                    && (focusLevel === 'topic' || section.id !== focusTopicId);
-                  const sectionCollapsed = focusSection ? true : section.collapsed;
-                  const shownSection = sectionCollapsed === section.collapsed ? section : { ...section, collapsed: sectionCollapsed };
-                  const sectionDelay = focusSection && focusTopicIndex >= 0
-                    ? focusDelay(Math.abs(topics.indexOf(section) - focusTopicIndex))
-                    : 0;
-                  // Landing aid for a topic the user just created: `reveal` names one row, and
-                  // only that row gets the fade-out highlight.
-                  const highlighted = Boolean(reveal) && reveal.workspaceId === group.workspaceId && reveal.topicId === section.id;
-                  return (
-                    <React.Fragment key={`${section.kind}:${section.id ?? 'ungrouped'}`}>
-                      <Section
-                        section={shownSection}
-                        group={group}
-                        schedules={schedules}
-                        selectMode={selectMode}
-                        selectedIds={selectionBySection?.get(section) ?? EMPTY_SELECTED}
-                        revealed={revealedBuckets.has(sectionKey(group, section))}
-                        highlighted={highlighted}
-                        locatedId={located}
-                        menuOpen={Boolean(menuTopicId) && menuTopicId === section.id && menuTopicWorkspaceId === group.workspaceId}
-                        menuSessionId={menuSessionId && section.rows.some((row) => row.id === menuSessionId) ? menuSessionId : null}
-                        focusing={focusSection}
-                        collapseDelay={sectionDelay}
-                        onToggleReveal={onToggleReveal}
-                        query={tree.search}
-                        onOpenSession={onOpenSession}
-                        onToggleSelection={onToggleSelection}
-                        onMenu={onMenu}
-                        onArchive={onArchive}
-                        onPin={onPin}
-                        onRenameSession={onRenameSession}
-                        onHint={onHint}
-                        onHintEnd={onHintEnd}
-                        onToggleWorkspaceCollapse={onToggleWorkspaceCollapse}
-                        onToggleTopicCollapse={onToggleTopicCollapse}
-                        onSelectMany={onSelectMany}
-                        onFilter={onFilterTopic}
-                        onNewSessionInTopic={onNewSessionInTopic}
-                        onDropSessions={onDropSessions}
-                        onRename={onRenameTopic}
-                        onDropOnRow={onDropOnRow}
-                        reorder={reorder}
-                      />
-                      {appendTail && section.id === lastTopic.id ? (
-                        <div
-                          className="dts-drop-tail"
-                          aria-hidden="true"
-                          onDragOver={(event) => reorder?.onHover?.(event, 'topic', { id: lastTopic.id, workspaceId: group.workspaceId }, 'after')}
-                          onDragLeave={() => reorder?.onLeave?.('topic', lastTopic.id, group.workspaceId)}
-                          onDrop={(event) => reorder?.onDrop?.(event, 'topic', { id: lastTopic.id, workspaceId: group.workspaceId }, 'after')}
+                group={shownGroup}
+                language={language}
+                isActiveWorkspace={group.workspaceId === currentWorkspaceId}
+                selectMode={selectMode}
+                selectionCount={groupSelected}
+                scope={scope}
+                menuOpen={Boolean(menuWorkspaceId) && menuWorkspaceId === group.workspaceId}
+                onSelectMany={onSelectMany}
+                onToggleWorkspaceCollapse={onToggleWorkspaceCollapse}
+                onNewSession={onNewSession}
+                onMenu={onMenu}
+                reorder={reorder}
+              />
+              <Collapse open={!groupCollapsed} delay={groupDelay} focusing={focusGroup}>
+                <div className="dts-group__body">
+                  {group.sections.map((section, sectionIndex) => {
+                    // A topic drag folds the topics of its own workspace — the dragged one too, so
+                    // its body stops covering the headers it is aimed at. A session drag folds the
+                    // other topics so a far group stays reachable, while the source topic keeps the
+                    // rows that make up the reorder area.
+                    const focusSection = draggingHere
+                      && section.kind === 'topic'
+                      && (focusLevel === 'topic' || section.id !== focusTopicId);
+                    const sectionCollapsed = focusSection ? true : section.collapsed;
+                    const shownSection = sectionCollapsed === section.collapsed ? section : { ...section, collapsed: sectionCollapsed };
+                    const sectionDelay = focusSection && focusTopicIndex >= 0
+                      ? focusDelay(Math.abs(topics.indexOf(section) - focusTopicIndex))
+                      : 0;
+                    // Landing aid for a topic the user just created: `reveal` names one row, and
+                    // only that row gets the fade-out highlight.
+                    const highlighted = Boolean(reveal) && reveal.workspaceId === group.workspaceId && reveal.topicId === section.id;
+                    return (
+                      <React.Fragment key={`${section.kind}:${section.id ?? 'ungrouped'}`}>
+                        <Section
+                          section={shownSection}
+                          workspaceId={group.workspaceId}
+                          path={group.path}
+                          virtual={group.virtual}
+                          language={language}
+                          scheduleCounts={sectionScheduleCounts(section, schedules)}
+                          scope={scope?.sections[sectionIndex]}
+                          selectMode={selectMode}
+                          selectedIds={selectionBySection.get(section) ?? EMPTY_SELECTED}
+                          revealed={revealedBuckets.has(sectionKey(group, section))}
+                          highlighted={highlighted}
+                          locatedId={located && section.rows.some((row) => row.id === located) ? located : null}
+                          menuOpen={Boolean(menuTopicId) && menuTopicId === section.id && menuTopicWorkspaceId === group.workspaceId}
+                          menuSessionId={menuSessionId && section.rows.some((row) => row.id === menuSessionId) ? menuSessionId : null}
+                          focusing={focusSection}
+                          collapseDelay={sectionDelay}
+                          onToggleReveal={onToggleReveal}
+                          query={tree.search}
+                          onOpenSession={onOpenSession}
+                          onToggleSelection={onToggleSelection}
+                          onMenu={onMenu}
+                          onArchive={onArchive}
+                          onPin={onPin}
+                          onRenameSession={onRenameSession}
+                          onHint={onHint}
+                          onHintEnd={onHintEnd}
+                          onToggleWorkspaceCollapse={onToggleWorkspaceCollapse}
+                          onToggleTopicCollapse={onToggleTopicCollapse}
+                          onSelectMany={onSelectMany}
+                          onFilter={onFilterTopic}
+                          onNewSessionInTopic={onNewSessionInTopic}
+                          onDropSessions={onDropSessions}
+                          onRename={onRenameTopic}
+                          onDropOnRow={onDropOnRow}
+                          reorder={reorder}
                         />
-                      ) : null}
-                    </React.Fragment>
-                  );
-                })}
-              </div>
-            </Collapse>
+                        {appendTail && section.id === lastTopic.id ? (
+                          <div
+                            className="dts-drop-tail"
+                            aria-hidden="true"
+                            onDragOver={(event) => reorder?.onHover?.(event, 'topic', { id: lastTopic.id, workspaceId: group.workspaceId }, 'after')}
+                            onDragLeave={() => reorder?.onLeave?.('topic', lastTopic.id, group.workspaceId)}
+                            onDrop={(event) => reorder?.onDrop?.(event, 'topic', { id: lastTopic.id, workspaceId: group.workspaceId }, 'after')}
+                          />
+                        ) : null}
+                      </React.Fragment>
+                    );
+                  })}
+                </div>
+              </Collapse>
             </div>
             {workspaceTail && !group.virtual && group.workspaceId === lastRealWorkspace.workspaceId ? (
               <div
@@ -851,4 +791,4 @@ export function TopicTree({
       })}
     </RowMotion>
   );
-}
+});

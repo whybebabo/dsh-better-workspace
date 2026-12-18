@@ -15,7 +15,7 @@ test('a title clipped by less than the dead zone stays put', () => {
 
 test('the plan carries the native reading speed and the full overflow', () => {
   const plan = marqueePlan({ scrollWidth: 240, clientWidth: 120 });
-  assert.deepEqual(plan, { range: 120, pxPerMs: MARQUEE_PX_PER_MS });
+  assert.deepEqual(plan, { range: 120, durationMs: 4000 });
   assert.equal(MARQUEE_PX_PER_MS, 0.03, '0.03 px/ms is what the stock marquee uses');
 });
 

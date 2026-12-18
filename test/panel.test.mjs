@@ -257,14 +257,23 @@ function primitivesStub() {
 }
 
 /** Loads the shipped bundle the way the DSH client loader does, and returns its exports. */
-function loadBundle() {
+function loadBundle(onElement) {
   const source = readFileSync(BUNDLE, 'utf8');
   let definition = null;
+  // Observe the rendered host elements, without depending on minified component names
+  // or adding profiling hooks to the shipped bundle.
+  const react = onElement ? {
+    ...React,
+    createElement(type, props, ...children) {
+      if (typeof type === 'string' && props) onElement(type, props);
+      return React.createElement(type, props, ...children);
+    },
+  } : React;
   // The bundle runs in the page realm: `window`/`document` come from the globals above, and
   // only `require` is handed in by the loader.
   window.__ModuleLoader__ = { load: (entry) => { definition = entry; } };
   const require = (id) => {
-    if (id === 'react') return React;
+    if (id === 'react') return react;
     if (id === 'react-dom') return global.__reactDom;
     if (id === '@deepseek-ai/dsh-client-ui-primitives') return global.__noIcons ? {} : primitivesStub();
     throw new Error(`unexpected require: ${id}`);
@@ -417,8 +426,8 @@ function applyPlugin(mod) {
   return { Component: entry.component, props: entry.options.inject(), sessions: sessionsService };
 }
 
-async function mount() {
-  const mod = loadBundle();
+async function mount(onElement) {
+  const mod = loadBundle(onElement);
   const { Component, props, sessions } = applyPlugin(mod);
   hostSessions = sessions;
   const ReactDOMClient = await import('react-dom/client');
@@ -523,6 +532,7 @@ test('the bundle mounts over the workspace region and inert the native list', as
   await mount();
   const overlay = find('.dts-overlay');
   assert.ok(overlay, 'the panel mounted');
+  assert.ok(document.head.querySelector(`style[data-plugin="${PKG.name}"]`), 'the loader can find the panel stylesheet');
   assert.equal(overlay.dataset.reason, 'ok');
   assert.equal(overlay.style.width, '272px', 'it covers the region width');
   assert.equal(overlay.style.top, '200px', 'it starts at the region top');
@@ -657,6 +667,78 @@ test('macOS desktop keeps the sidebar gradient and hides the native region inste
     delete document.documentElement.dataset.platform;
   }
   assert.equal(getComputedStyle(region).opacity, '1', 'the hiding is scoped to the macOS shell');
+});
+
+test('status and locate updates only render the affected branch', async (t) => {
+  const now = Math.floor(Date.now() / 60_000) * 60_000;
+  t.mock.method(Date, 'now', () => now);
+  responseOverrides[`${API}/state`] = stateResult;
+  const workspace = workspaceSource.getSnapshot();
+  const extra = { workspaceId: 'ws_other', path: '/other', title: 'Other', sessionIds: [] };
+  workspaceSource.set({ ...workspace, items: [...workspace.items, extra] });
+  let titleReads = 0;
+  const sibling = sessionSource.getSnapshot().byId.ses_2;
+  const title = sibling.displayTitle;
+  Object.defineProperty(sibling, 'displayTitle', { get() { titleReads++; return title; } });
+  const sections = [];
+  const sessions = [];
+  let headers = 0;
+  await mount((type, props) => {
+    if (props['data-dts-motion'] === 'topic') sections.push(props['data-dts-key']);
+    if (props['data-dts-motion'] === 'session') sessions.push(props['data-dts-key']);
+    if (props.className?.includes('dts-row--group')) headers += 1;
+  });
+  assert.ok(sections.length >= 3 && headers >= 2 && sessions.length >= 3);
+  assert.ok(titleReads > 0);
+  titleReads = 0;
+  sections.length = sessions.length = headers = 0;
+  await act(async () => sessionStatusSource.set(new Map([['ses_1', { running: true }]])));
+  assert.equal(titleReads, 0, 'a status publish skips title and grouping work even within the affected section');
+  assert.deepEqual(sections, [`${WORKSPACE}:topic:tp_default`], 'siblings keep stable props');
+  assert.deepEqual(sessions, ['ses_1']);
+  assert.equal(headers, 1, 'the unrelated workspace header is skipped');
+  sections.length = sessions.length = headers = 0;
+  await pickHeaderMenuItem('定位当前会话');
+  await tick(60);
+  assert.deepEqual(sections, [`${WORKSPACE}:topic:${TOPIC}`], 'only the landing section receives the id');
+  assert.deepEqual(sessions, ['ses_0']);
+  assert.equal(headers, 0);
+});
+
+test('catalog refreshes redraw only changed clock counts and keep hover details live', async (t) => {
+  const now = Math.floor(Date.now() / 60_000) * 60_000;
+  t.mock.method(Date, 'now', () => now);
+  responseOverrides[`${API}/state`] = stateResult;
+  const task = {
+    id: 'sch_1', target: { kind: 'session', sessionId: 'ses_1' }, status: 'active',
+    title: '早上', kind: 'every', everySeconds: 600, scheduledAt: new Date(Date.now() + 600_000).toISOString(),
+  };
+  const rendered = [];
+  await mount((type, props) => {
+    if (['topic', 'session'].includes(props['data-dts-motion'])) rendered.push(props['data-dts-key']);
+  });
+  const refresh = async (records) => {
+    rendered.length = 0;
+    scheduleCatalog = records;
+    await act(async () => { for (const listener of scheduleSubscribers) listener(); });
+    return [...rendered].sort();
+  };
+  const expected = ['ses_1', `${WORKSPACE}:topic:tp_default`].sort();
+  assert.deepEqual(await refresh([task]), expected);
+  const row = find('.dts-row--session', '会话 1');
+  assert.deepEqual(await refresh([task, { ...task, id: 'sch_2' }]), expected);
+  assert.equal(row.querySelector('.dts-row__schedule').getAttribute('aria-label'), '2 个自动化任务');
+  assert.deepEqual(await refresh([]), expected);
+  assert.equal(row.querySelector('.dts-row__schedule'), null);
+  assert.deepEqual(await refresh([task]), expected);
+  const renamed = { ...task, title: '更新后的任务' };
+  assert.deepEqual(await refresh([renamed]), [], 'the row only displays the count');
+  await act(async () => row.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true, view: window })));
+  await tick(520);
+  assert.match(findAnywhere('.dts-tip').textContent, /更新后的任务/);
+  await refresh([task]);
+  assert.match(findAnywhere('.dts-tip').textContent, /早上/);
+  assert.doesNotMatch(findAnywhere('.dts-tip').textContent, /更新后的任务/);
 });
 
 test('scheduled sessions keep the stock clock mark and hover task block', async () => {
@@ -877,6 +959,41 @@ test('long buckets render progressively and expand on demand', async () => {
   assert.equal(container.querySelectorAll('.dts-row--session').length, 70);
 });
 
+test('selection and reveal reuse the tree, status changes reuse membership, new snapshots refresh both', async (t) => {
+  // A minute tick legitimately rebuilds the tree. Keep it outside this interaction.
+  const now = Math.floor(Date.now() / 60_000) * 60_000;
+  t.mock.method(Date, 'now', () => now);
+  responseOverrides[`${API}/state`] = stateResult;
+  const list = makeSessions(62);
+  let cwdReads = 0;
+  let statusReads = 0;
+  let cwd = 'D:/work/one';
+  // ses_61 is accounted for solely by cwd. The composer follows ses_0.
+  Object.defineProperty(list.byId.ses_61, 'cwd', { get() { cwdReads += 1; return cwd; } });
+  sessionSource.set(list);
+  const workspace = workspaceSource.getSnapshot();
+  workspaceSource.set({ ...workspace, items: [{ ...workspace.items[0], sessionIds: list.ids.slice(0, -1) }] });
+  sessionStatusSource.set({ get() { statusReads += 1; } });
+  await mount();
+  assert.ok(statusReads > 0 && cwdReads > 0);
+  statusReads = cwdReads = 0;
+  await act(async () => find('.dts-header .dts-iconbtn[title="批量选择"]').click());
+  await act(async () => find('.dts-reveal').click());
+  assert.equal(container.querySelectorAll('.dts-row--session').length, 62);
+  assert.equal(statusReads, 0, 'neither preference changes the tree projection');
+  await act(async () => sessionStatusSource.set(new Map([['ses_61', { running: true }]])));
+  assert.ok(find('.dts-row--group').classList.contains('has-status'));
+  assert.equal(cwdReads, 0, 'status-only publishes reuse the path index');
+  cwd = 'D:/another';
+  await act(async () => sessionSource.set({ ...list }));
+  assert.ok(cwdReads > 0, 'a new list invalidates even a reused byId map');
+  assert.ok(find('.dts-row--group', '未分组').classList.contains('has-status'));
+  const extra = { workspaceId: 'ws_another', title: 'Another', path: cwd, sessionIds: [] };
+  await act(async () => workspaceSource.set({ ...workspace, items: [...workspaceSource.getSnapshot().items, extra] }));
+  assert.equal(find('.dts-row--group', '未分组'), undefined);
+  assert.ok(find('.dts-row--group', 'Another').classList.contains('has-status'));
+});
+
 test('collapsing a revealed bucket also folds its hidden selection', async () => {
   responseOverrides[`${API}/state`] = stateResult;
   const many = makeSessions(70);
@@ -899,6 +1016,38 @@ test('collapsing a revealed bucket also folds its hidden selection', async () =>
   await act(async () => section.querySelector('.dts-row__check input').dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, view: window })));
   await tick();
   assert.match(container.querySelector('.dts-selectbar__count').textContent, /0/);
+});
+
+test('workspace and topic menus and header checkboxes share the current reveal limit', async () => {
+  responseOverrides[`${API}/state`] = stateResult;
+  const list = makeSessions(65);
+  sessionSource.set(list);
+  const workspace = workspaceSource.getSnapshot();
+  workspaceSource.set({ ...workspace, items: [{ ...workspace.items[0], sessionIds: list.ids }] });
+  await mount();
+  const click = async (target) => act(async () => target.click());
+  const selectFrom = async (row) => {
+    await click(row.querySelector('[aria-label="更多操作"]'));
+    await click(findAnywhere('.dts-pop--menu .dts-menu__item', '选择此分组全部会话'));
+  };
+  const count = () => find('.dts-selectbar__count').textContent;
+  await selectFrom(find('.dts-row--topic', '默认分组'));
+  assert.equal(count(), '已选 60 个会话');
+  await click(find('[title="退出选择"]'));
+  await selectFrom(find('.dts-row--group'));
+  assert.equal(count(), '已选 61 个会话');
+  await click(find('.dts-reveal'));
+  const checkbox = () => find('.dts-row--group input[type="checkbox"]');
+  assert.equal(checkbox().indeterminate, true);
+  await click(checkbox());
+  assert.equal(count(), '已选 65 个会话');
+  await click(find('.dts-reveal'));
+  assert.equal(count(), '已选 61 个会话');
+  assert.equal(checkbox().checked, true);
+  await click(checkbox());
+  assert.equal(count(), '已选 0 个会话');
+  await click(checkbox());
+  assert.equal(count(), '已选 61 个会话', 'an expanded scope cannot survive folding');
 });
 
 test('a session started from a topic is filed into it', async () => {
@@ -1471,6 +1620,7 @@ test('a blank restored with the first snapshot is not re-filed', async () => {
 
 test('the panel follows the host language through <html lang>', async () => {
   responseOverrides[`${API}/state`] = stateResult;
+  sessionSource.getSnapshot().byId.ses_0.updatedAt = 0;
   await mount();
   assert.equal(find('.dts-header__label').textContent, '工作区');
   await act(async () => {
@@ -1478,6 +1628,8 @@ test('the panel follows the host language through <html lang>', async () => {
   });
   await tick(60);
   assert.equal(find('.dts-header__label').textContent, 'Workspaces');
+  assert.equal(find('.dts-row--session', '会话 0').querySelector('.dts-row__act').title, 'Session actions',
+    'a row with an unchanged time and custom topic still re-localizes its controls');
   assert.ok(findAnywhere('.dts-row--topic', '设计'), 'topic names are user data and keep their original text');
   assert.ok(findAnywhere('.dts-row--topic', 'Default'), 'tree labels re-localize with the panel');
   assert.equal(findAnywhere('.dts-row--topic', '默认分组'), undefined, 'and the old locale is not left behind');
@@ -3254,67 +3406,45 @@ test('dragging a workspace can drop just above the virtual 未分组 group', asy
   assert.ok(!saved.includes('__ungrouped__'), 'the virtual group never enters the workspace order');
 });
 
-test('a clipped session title scrolls once to its end and rests there', async () => {
+test('a clipped session title makes one linear CSS pass to its end and resets on leave', async () => {
   responseOverrides[`${API}/state`] = stateResult;
   await mount();
-  const proto = window.HTMLElement.prototype;
-  const scrollWidth = Object.getOwnPropertyDescriptor(proto, 'scrollWidth');
-  const clientWidth = Object.getOwnPropertyDescriptor(proto, 'clientWidth');
-  Object.defineProperty(proto, 'scrollWidth', { configurable: true, get: () => 240 });
-  Object.defineProperty(proto, 'clientWidth', { configurable: true, get: () => 120 });
-  try {
-    const row = find('.dts-row--session', '会话 1');
-    await act(async () => {
-      row.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true, view: window }));
-    });
-    await tick();
-    const text = row.querySelector('.dts-row__text');
-    const scroll = row.querySelector('.dts-row__scroll');
-    assert.ok(text.classList.contains('is-marquee'), 'a title wider than its box reveals its tail');
-    // The reveal crawls at the native 0.03 px/ms; wait long enough for the 120px range to be
-    // exhausted, then assert it *rests* at the far edge instead of bouncing back.
-    await tick(4600);
-    assert.equal(scroll.style.transform, 'translateX(-120px)', 'the reveal stops at the far edge');
-    assert.equal(scroll.dataset.revealed, '', 'and marks itself as fully revealed');
-    const settled = scroll.style.transform;
-    await tick(300);
-    assert.equal(scroll.style.transform, settled, 'it does not scroll back and forth');
-    await act(async () => {
-      row.dispatchEvent(new window.MouseEvent('mouseout', { bubbles: true, view: window }));
-    });
-    await tick();
-    assert.equal(row.querySelector('.dts-row__text').classList.contains('is-marquee'), false, 'and stops on leave');
-    assert.equal(scroll.style.transform, '', 'leaving returns it to the start in one step');
-  } finally {
-    if (scrollWidth) Object.defineProperty(proto, 'scrollWidth', scrollWidth);
-    else delete proto.scrollWidth;
-    if (clientWidth) Object.defineProperty(proto, 'clientWidth', clientWidth);
-    else delete proto.clientWidth;
-  }
+  const row = find('.dts-row--session', '会话 1');
+  const text = row.querySelector('.dts-row__text');
+  const scroll = row.querySelector('.dts-row__scroll');
+  Object.defineProperties(text, { scrollWidth: { value: 240 }, clientWidth: { value: 120 } });
+  await act(async () => {
+    row.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true, view: window }));
+  });
+
+  // jsdom exposes the animation declaration but doesn't advance CSS timelines. The underlying
+  // transform is also the final position once the animation ends or motion is reduced.
+  assert.equal(text.style.getPropertyValue('--dts-marquee-x'), '-120px');
+  assert.equal(text.style.getPropertyValue('--dts-marquee-duration'), '4000ms');
+  const moving = getComputedStyle(scroll);
+  assert.equal(moving.animation, 'dts-marquee-travel var(--dts-marquee-duration) linear');
+  assert.equal(moving.transform, 'translateX(var(--dts-marquee-x))');
+  assert.equal(getComputedStyle(text).textOverflow, 'clip');
+
+  await act(async () => {
+    row.dispatchEvent(new window.MouseEvent('mouseout', { bubbles: true, view: window }));
+  });
+  assert.equal(getComputedStyle(scroll).transform, 'none');
+  assert.equal(getComputedStyle(text).textOverflow, 'ellipsis');
+  assert.equal(text.style.getPropertyValue('--dts-marquee-duration'), '');
 });
 
 test('a title clipped by less than the dead zone does not move', async () => {
   responseOverrides[`${API}/state`] = stateResult;
   await mount();
-  const proto = window.HTMLElement.prototype;
-  const scrollWidth = Object.getOwnPropertyDescriptor(proto, 'scrollWidth');
-  const clientWidth = Object.getOwnPropertyDescriptor(proto, 'clientWidth');
-  // 4px of overflow: below the native 8px threshold, where a reveal reads as jitter.
-  Object.defineProperty(proto, 'scrollWidth', { configurable: true, get: () => 124 });
-  Object.defineProperty(proto, 'clientWidth', { configurable: true, get: () => 120 });
-  try {
-    const row = find('.dts-row--session', '会话 1');
-    await act(async () => {
-      row.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true, view: window }));
-    });
-    await tick();
-    assert.equal(row.querySelector('.dts-row__text').classList.contains('is-marquee'), false);
-  } finally {
-    if (scrollWidth) Object.defineProperty(proto, 'scrollWidth', scrollWidth);
-    else delete proto.scrollWidth;
-    if (clientWidth) Object.defineProperty(proto, 'clientWidth', clientWidth);
-    else delete proto.clientWidth;
-  }
+  const row = find('.dts-row--session', '会话 1');
+  const text = row.querySelector('.dts-row__text');
+  Object.defineProperties(text, { scrollWidth: { value: 124 }, clientWidth: { value: 120 } });
+  await act(async () => {
+    row.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true, view: window }));
+  });
+  assert.equal(text.classList.contains('is-marquee'), false);
+  assert.equal(getComputedStyle(text).textOverflow, 'ellipsis');
 });
 
 test('the collapsed rail routes its new session and search through the panel', async () => {
@@ -4703,6 +4833,11 @@ test('the batch result dialog names the sessions that are still running', async 
   // Archiving a live session is rejected by the host with a *code* that carries no title.
   // The dialog must still show which session needs stopping, not a blank row.
   responseOverrides[`${API}/state`] = stateResult;
+  let unusedReads = 0;
+  sessionSource.getSnapshot().byId.hidden = {
+    id: 'hidden', origin: 'side', parentId: 'ses_0',
+    get displayTitle() { unusedReads += 1; return 'Side conversation'; },
+  };
   archiveImpl = async () => {
     throw Object.assign(new Error('WorkspaceActiveSessionError: session is active'), { code: 'WorkspaceActiveSessionError' });
   };
@@ -4724,6 +4859,7 @@ test('the batch result dialog names the sessions that are still running', async 
   assert.equal(entries.length, 1);
   assert.ok(entries[0].includes('会话 0'), `the row keeps the session title, got: ${JSON.stringify(entries[0])}`);
   assert.ok(dialog.textContent.includes('停止并归档'), 'the stop proposal is offered');
+  assert.equal(unusedReads, 0, 'building the tree and the result never requests unrelated hidden titles');
 });
 
 test('a row action cannot start a second batch while the first is still running', async () => {

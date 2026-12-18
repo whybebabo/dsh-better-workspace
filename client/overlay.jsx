@@ -11,7 +11,7 @@ import { createPortal } from 'react-dom';
 import { observeComposerSlot, resolveComposerWorkspace } from './composer.js';
 import { observeWorkspaceRegion, readNativeWorkspaceExpansion, setRegionCovered, setRegionInert, watchRegionModals } from './geometry.js';
 import { bindQuietBars, bindWheelChain } from './scroll-chain.js';
-import { buildTree, buildWorkspaceList, withWorkspaceCounts, DEFAULT_TOPIC_ID, isHiddenChild, isSideThread, locateSessionPlan, mainSessionId, moveWithin, orderByManual, pendingStatusLabel, promoteSessionOrder, pruneSelectionForSection, samePath, selectableIds, sideThreadOwner, topicLabel, topicOfSession, ungroupedSessionIds, UNGROUPED_WORKSPACE_ID, workspaceSessionIds } from './model.js';
+import { buildWorkspaceList, createSessionIndex, createTreeProjection, withWorkspaceCounts, DEFAULT_TOPIC_ID, isHiddenChild, isSideThread, locateSessionPlan, moveWithin, orderByManual, pendingStatusLabel, promoteSessionOrder, pruneSelectionForSection, sideThreadOwner, topicLabel, topicOfSession, ungroupedSessionIds, UNGROUPED_WORKSPACE_ID } from './model.js';
 import { createPanelStore } from './store.js';
 import { beginReorder, currentDrag, endDrag, readDragPayload, reorderVerdict, sessionReorderVerdict, writeReorderPayload } from './dnd.js';
 import { runSessionAction, mergeOutcomes, BATCH_LIMIT } from './batch.js';
@@ -19,7 +19,8 @@ import { cx, Popover, MenuItem, SubMenuItem, AppIcon, Icon, StateMark, useLangua
 import { api } from './api.js';
 import { appLabel, FILE_MANAGER_APPS, nameableApps, OPEN_IN_APP_ROUTES } from './open-in-app.js';
 import { Header } from './header.jsx';
-import { sectionKey, TopicTree } from './topic-tree.jsx';
+import { TopicTree } from './topic-tree.jsx';
+import { projectSelection, sectionKey, sectionScope, workspaceScope } from './tree-view.js';
 import { BatchBar } from './batch-bar.jsx';
 import { CreateTopicDialog, EditTopicDialog, DeleteTopicDialog, MoveToTopicDialog, RenameSessionDialog, RenameWorkspaceDialog, DeleteWorkspaceDialog } from './dialogs.jsx';
 import { BatchResultDialog, DeleteSessionsDialog } from './results.jsx';
@@ -51,6 +52,8 @@ const LOCATE_HIGHLIGHT_MS = 2400;
  * source the panel does not list) would otherwise retain every fork of the page.
  */
 const FORK_QUEUE_MAX = 64;
+const EMPTY_LIST = Object.freeze({ ids: [], byId: {} });
+const EMPTY_ARRAY = Object.freeze([]);
 
 /**
  * The tree projection is only rendered when the panel is on screen. A rail-collapsed panel
@@ -556,10 +559,10 @@ export function OverlayPanel({ actions, schedules }) {
   }, [geom.visible, geom.viewportEl, geom.sidebarCol, geom.regionEl, state.ready, state.reachable]);
 
   const prefs = state.prefs;
-  const list = sessionSnapshot ?? { ids: [], byId: {} };
-  const items = workspaceSnapshot?.items ?? [];
-  const archivedIds = workspaceSnapshot?.archivedSessionIds ?? [];
-  const pinnedIds = workspaceSnapshot?.pinnedSessionIds ?? [];
+  const list = sessionSnapshot ?? EMPTY_LIST;
+  const items = workspaceSnapshot?.items ?? EMPTY_ARRAY;
+  const archivedIds = workspaceSnapshot?.archivedSessionIds ?? EMPTY_ARRAY;
+  const pinnedIds = workspaceSnapshot?.pinnedSessionIds ?? EMPTY_ARRAY;
 
   /**
    * `buildTree` is only useful when the visible branch will actually render it. In rail mode
@@ -576,44 +579,63 @@ export function OverlayPanel({ actions, schedules }) {
    * no header to read them.
    */
   const workspaceList = React.useMemo(() => buildWorkspaceList({ items }), [items]);
-  const options = React.useMemo(
-    () => (treeEnabled ? withWorkspaceCounts({ workspaces: workspaceList, list, archivedIds }) : workspaceList),
-    [treeEnabled, workspaceList, list, archivedIds],
+  // Use the whole session snapshot as the invalidation boundary: a host can publish a new
+  // wrapper with a reused byId. Status, preferences and the minute clock do not change membership.
+  const sessionIds = React.useMemo(() => Object.keys(list.byId ?? {}), [list]);
+  const sessionIndex = React.useMemo(
+    () => createSessionIndex({ workspaces: workspaceList, list, ids: sessionIds }),
+    [workspaceList, list, sessionIds],
   );
-  const tree = React.useMemo(
+  const options = React.useMemo(
+    () => (treeEnabled ? withWorkspaceCounts({ workspaces: workspaceList, list, archivedIds, sessionIndex }) : workspaceList),
+    [treeEnabled, workspaceList, list, archivedIds, sessionIndex],
+  );
+  // Selection and reveal are applied to the finished tree. Only the effective search and
+  // preferences that affect the projection should invalidate it.
+  const query = prefs.searchOpen ? prefs.search.trim().toLowerCase() : '';
+  const {
+    workspaceFilter, topicFilter, topicFilterWorkspace, showArchived,
+    collapsedWorkspaces, collapsedTopics, workspaceOrder, sessionOrder,
+  } = prefs;
+  // Only the status table and clock can change without affecting membership or order.
+  // Replacing this projection also releases its member index when the panel hides.
+  const projectTree = React.useMemo(
     () =>
       treeEnabled
-        ? buildTree({
+        ? createTreeProjection({
           items,
           list,
-          statuses: sessionStatuses,
+          sessionIndex,
           archivedIds,
           pinnedIds,
           topicsOf: store.topicsOf,
           assignmentsOf: store.assignmentsOf,
-          prefs,
-          query: prefs.searchOpen ? prefs.search : '',
-          now: minuteNow,
+          prefs: {
+            workspaceFilter, topicFilter, topicFilterWorkspace, showArchived,
+            collapsedWorkspaces, collapsedTopics, workspaceOrder, sessionOrder,
+          },
+          query,
         })
-        : EMPTY_TREE,
-    [treeEnabled, items, list, sessionStatuses, archivedIds, pinnedIds, prefs, state.workspaces, store, language, minuteNow],
+        : null,
+    [
+      treeEnabled, items, list, sessionIndex, archivedIds, pinnedIds, state.workspaces, store, language,
+      query, workspaceFilter, topicFilter, topicFilterWorkspace, showArchived, collapsedWorkspaces, collapsedTopics, workspaceOrder, sessionOrder,
+    ],
+  );
+  const tree = React.useMemo(
+    () => projectTree?.({ statuses: sessionStatuses, now: minuteNow }) ?? EMPTY_TREE,
+    [projectTree, sessionStatuses, minuteNow],
   );
   /** The open session for the composer chip / delete hand-off; independent of the tree. */
-  const currentSessionId = tree.currentSessionId ?? mainSessionId(list) ?? null;
+  const currentSessionId = sessionIndex.currentSessionId ?? null;
 
-  /**
-   * The rows the current selection can still act on.
-   *
-   * Memoized once per render and shared by every consumer (toolbar flags, the move target, the
-   * batch runner): the previous version rebuilt it 5-7 times per render with an `includes()` on
-   * an array, which was O(n·m) and, worse, let the toolbar describe a different selection than
-   * the one the batch actually sent. Declared above the early returns because hooks cannot
-   * follow them.
-   */
-  const selectionSet = React.useMemo(() => new Set(state.selection), [state.selection]);
-  const selectedRows = React.useMemo(
-    () => tree.groups.flatMap((group) => group.sections.flatMap((section) => section.rows)).filter((row) => selectionSet.has(row.id)),
-    [tree, selectionSet],
+  // Reveal state is shared by the menus and checkboxes. The toolbar, actions and
+  // sections all use the same projection of the selection onto the current tree.
+  const revealedBuckets = React.useMemo(() => new Set(prefs.revealedBuckets), [prefs.revealedBuckets]);
+  const selectedIds = React.useMemo(() => new Set(state.selection), [state.selection]);
+  const { rows: selectedRows, bySection: selectionBySection } = React.useMemo(
+    () => projectSelection(tree.groups, selectedIds),
+    [tree, selectedIds],
   );
   /** Ids of the selected rows that still exist in the tree — what a batch may be sent. */
   const liveSelection = React.useMemo(() => selectedRows.map((row) => row.id), [selectedRows]);
@@ -745,8 +767,7 @@ export function OverlayPanel({ actions, schedules }) {
       if (isHiddenChild(source) && !sideThread) continue;
       const ownerId = sideThread ? sideThreadOwner({ id: entry.sourceId, byId }) : entry.sourceId;
       if (!ownerId) continue;
-      const workspace = options.find((option) => option.sessionIds.includes(ownerId))
-        ?? options.find((option) => samePath(option.path, byId[ownerId]?.cwd));
+      const workspace = sessionIndex.workspaceForSession(ownerId);
       if (!workspace) {
         keep.push(entry);
         continue;
@@ -759,7 +780,7 @@ export function OverlayPanel({ actions, schedules }) {
       fileForkedSession(entry.childId, workspace.workspaceId, topicId);
     }
     forkQueueRef.current = keep;
-  }, [forkEpoch, list, options, state.workspaces, store]);
+  }, [forkEpoch, list, sessionIndex, state.workspaces, store]);
 
   /**
    * New-session filing. Two paths share one watcher so a blank is claimed exactly once:
@@ -792,7 +813,7 @@ export function OverlayPanel({ actions, schedules }) {
    */
   React.useEffect(() => {
     const byId = list.byId ?? {};
-    const ids = Object.keys(byId);
+    const ids = sessionIndex.ids;
     const auto = autoFileRef.current;
     if (!auto.primed) {
       if (list.phase !== 'ready' && ids.length === 0) return;
@@ -813,8 +834,7 @@ export function OverlayPanel({ actions, schedules }) {
       // other parent keeps answering for its child, exactly as before.
       const parentId = isSideThread(byId[child.parentId]) ? sideThreadOwner({ id, byId }) : child.parentId;
       if (!parentId) continue;
-      const workspace = options.find((option) => option.sessionIds.includes(parentId))
-        ?? options.find((option) => samePath(option.path, byId[parentId]?.cwd));
+      const workspace = sessionIndex.workspaceForSession(parentId);
       if (!workspace) continue;
       const assignments = store.assignmentsOf(workspace.workspaceId) ?? {};
       // Already filed by the row menu or another window: respect that group.
@@ -834,13 +854,6 @@ export function OverlayPanel({ actions, schedules }) {
 
     const active = pendingRef.current;
     if (active) {
-      const workspaceForSession = (id) => {
-        const session = byId[id];
-        const recorded = options.find((option) => option.sessionIds.includes(id));
-        if (recorded) return recorded;
-        if (!session?.cwd) return null;
-        return options.find((option) => samePath(option.path, session.cwd)) ?? null;
-      };
       // Only a blank session is the one we just asked the host to start. Without this
       // restriction, opening an existing session right afterwards would file it by mistake.
       // It must also belong to the workspace the user clicked in: a blank created by another
@@ -848,12 +861,12 @@ export function OverlayPanel({ actions, schedules }) {
       // persist a cross-workspace assignment.
       const inScope = (id) => Boolean(byId[id]?.blank
         && !byId[id]?.parentId
-        && workspaceForSession(id)?.workspaceId === active.workspaceId);
+        && sessionIndex.workspaceForSession(id)?.workspaceId === active.workspaceId);
       const freshBlank = ids.filter((id) => !active.seen.has(id) && inScope(id));
       // The host *reuses* an existing blank in the workspace instead of minting a new id
       // (`UiWorkspaceService.createInWorkspace`), so a claim keyed only on new ids would
       // leave the reused blank unfiled. The reused blank becomes the main view; claim it too.
-      const currentId = mainSessionId(list);
+      const currentId = sessionIndex.currentSessionId;
       const reusedBlank = currentId && inScope(currentId) ? currentId : null;
       const target = freshBlank.includes(currentId) ? currentId : (freshBlank[0] ?? reusedBlank);
       if (!target) return;
@@ -904,8 +917,7 @@ export function OverlayPanel({ actions, schedules }) {
       // fallback the tree uses. An id that cannot be placed yet must stay fresh: marking it
       // seen here dropped the auto-file permanently when the next snapshot supplied the
       // workspace/cwd.
-      const workspace = options.find((option) => option.sessionIds.includes(id))
-        ?? options.find((option) => samePath(option.path, byId[id]?.cwd));
+      const workspace = sessionIndex.workspaceForSession(id);
       if (!workspace) continue;
       auto.seen.add(id);
       // The filter names one workspace: a blank started somewhere else must not be written
@@ -924,7 +936,7 @@ export function OverlayPanel({ actions, schedules }) {
     // Without this dependency array the whole scan ran on every render — each hover, toast and
     // keystroke. `pendingRef` is a ref, so the arm itself is replayed through the ref check
     // below when the list next publishes.
-  }, [list, options, store, state.ready, state.workspaces, pendingEpoch]);
+  }, [list, sessionIndex, options, store, state.ready, state.workspaces, pendingEpoch]);
 
   /**
    * Lands a just-created topic in view.
@@ -1040,12 +1052,6 @@ export function OverlayPanel({ actions, schedules }) {
     return null;
     // `topicLabel` reads the module-level language; the memo has to recompute on a switch.
   }, [prefs.topicFilter, prefs.topicFilterWorkspace, options, state.workspaces, store, language]);
-
-  const titles = React.useMemo(() => {
-    const map = {};
-    for (const id of Object.keys(list.byId ?? {})) map[id] = list.byId[id].displayTitle || list.byId[id].title || id;
-    return map;
-  }, [list]);
 
   const flash = (message, tone = 'info') => {
     // A second toast must not be cut short by the first one's timer.
@@ -1241,13 +1247,14 @@ export function OverlayPanel({ actions, schedules }) {
   React.useEffect(() => {
     const byId = list.byId ?? {};
     if (promotedRef.current === null) {
-      if (list.phase !== 'ready' && Object.keys(byId).length === 0) return;
-      promotedRef.current = promoteSessionOrder({ workspaces: items, byId }).updatedAt;
+      if (list.phase !== 'ready' && sessionIndex.ids.length === 0) return;
+      promotedRef.current = promoteSessionOrder({ workspaces: items, byId, sessionIndex }).updatedAt;
       return;
     }
     const promoted = promoteSessionOrder({
       workspaces: items,
       byId,
+      sessionIndex,
       previousUpdatedAt: promotedRef.current,
       sessionOrder: prefs.sessionOrder,
     });
@@ -1262,7 +1269,7 @@ export function OverlayPanel({ actions, schedules }) {
     // commit landed with the previous leader and the fresher order — already equal to the stored
     // one — never replaced it. Dropping the queue is free: nothing is left to write.
     else discardPendingPromotion();
-  }, [list, items, prefs.sessionOrder, store, queuePromotion, discardPendingPromotion]);
+  }, [list, items, sessionIndex, prefs.sessionOrder, store, queuePromotion, discardPendingPromotion]);
 
   /** Stable handlers need stable leaves too: these read the store, never the render closure. */
   const toggleWorkspaceCollapse = (key) => store.toggleInList('collapsedWorkspaces', key);
@@ -1306,10 +1313,8 @@ export function OverlayPanel({ actions, schedules }) {
    * gave 60 / 69 / 70 for the same group and a batch permanent delete could target rows the
    * user had never seen. Anything held back is reported instead of silently selected.
    */
-  const scopeOf = (group, section) => selectableIds(section, { revealed: (prefs.revealedBuckets ?? []).includes(sectionKey(group, section)) });
-  /** Selects a bucket's visible rows, and says so when the bucket still hides some. */
   const selectBucket = (group, section) => {
-    const scope = scopeOf(group, section);
+    const scope = sectionScope(section, revealedBuckets.has(sectionKey(group, section)));
     setPrefs({ selectMode: true });
     store.setSelection(scope.visible);
     if (scope.hidden.length > 0) {
@@ -1552,11 +1557,11 @@ export function OverlayPanel({ actions, schedules }) {
     const byId = list.byId ?? {};
     const selectable = (id) => !byId[id]?.blank;
     if (workspaceId === UNGROUPED_WORKSPACE_ID) {
-      return ungroupedSessionIds({ workspaces: options, byId, archived: new Set(archivedIds) }).filter(selectable);
+      return ungroupedSessionIds({ sessionIndex, archived: new Set(archivedIds) }).filter(selectable);
     }
     const option = options.find((entry) => entry.workspaceId === workspaceId);
     if (!option) return [];
-    return workspaceSessionIds({ workspace: option, byId }).filter(selectable);
+    return sessionIndex.idsFor(option).filter(selectable);
   };
 
   /**
@@ -1633,8 +1638,6 @@ export function OverlayPanel({ actions, schedules }) {
       batchRunningRef.current = false;
     }
   };
-
-  const selectedIds = state.selection;
 
   /** A session dropped on another session reorders it, or files it when the topics differ. */
   const dropOnRow = (event, row) => {
@@ -2023,12 +2026,10 @@ export function OverlayPanel({ actions, schedules }) {
           setMenu(null);
           // Every bucket contributes only what it currently renders; `selectBucket` reports the
           // buckets that still hide rows instead of widening the selection behind the user's back.
-          const scopes = group.sections.map((section) => scopeOf(group, section));
+          const scope = workspaceScope(group, revealedBuckets);
           setPrefs({ selectMode: true });
-          store.setSelection(scopes.flatMap((scope) => scope.visible));
-          const hidden = scopes.reduce((total, scope) => total + scope.hidden.length, 0);
-          const shown = scopes.reduce((total, scope) => total + scope.visible.length, 0);
-          if (hidden > 0) flash(t('topic.selectHidden', { shown, hidden }), 'bad');
+          store.setSelection(scope.visible);
+          if (scope.hidden > 0) flash(t('topic.selectHidden', { shown: scope.visible.length, hidden: scope.hidden }), 'bad');
         }}
       >
         {t('topic.batchSelect')}
@@ -2083,6 +2084,7 @@ export function OverlayPanel({ actions, schedules }) {
       tree,
       items,
       list,
+      sessionIndex,
       statuses: sessionStatuses,
       archivedIds,
       pinnedIds,
@@ -2201,7 +2203,7 @@ export function OverlayPanel({ actions, schedules }) {
    */
   function armTopic(workspaceId, topicId) {
     clearTimeout(timersRef.current.arm);
-    pendingRef.current = { workspaceId, topicId, seen: new Set(Object.keys(list.byId ?? {})), until: Date.now() + 90_000 };
+    pendingRef.current = { workspaceId, topicId, seen: new Set(sessionIndex.ids), until: Date.now() + 90_000 };
     setPendingEpoch((epoch) => epoch + 1);
     timersRef.current.arm = setTimeout(() => {
       timersRef.current.arm = null;
@@ -2265,15 +2267,12 @@ export function OverlayPanel({ actions, schedules }) {
    * filled and the ⋯ stays lit), and the tree mirrors it through `is-menu-open`. Only the
    * owner is marked; the header menu has no row.
    */
-  const menuOwner = !menu
-    ? null
-    : menu.type === 'session' && menu.row
-      ? { type: 'session', id: menu.row.id }
-      : menu.type === 'topic' && menu.section
-        ? { type: 'topic', id: menu.section.id, workspaceId: menu.group?.workspaceId }
-        : menu.type === 'workspace' && menu.group
-          ? { type: 'workspace', id: menu.group.workspaceId }
-          : null;
+  const menuOwner = React.useMemo(() => {
+    if (menu?.type === 'session' && menu.row) return { type: 'session', id: menu.row.id };
+    if (menu?.type === 'topic' && menu.section) return { type: 'topic', id: menu.section.id, workspaceId: menu.group?.workspaceId };
+    if (menu?.type === 'workspace' && menu.group) return { type: 'workspace', id: menu.group.workspaceId };
+    return null;
+  }, [menu]);
 
   /**
    * Topic chip in the composer row: shows which topic the open session belongs to and lets
@@ -2288,11 +2287,7 @@ export function OverlayPanel({ actions, schedules }) {
    * identifies the sidecar bucket the chip may write to. Only a blank session that the host
    * has not accounted yet falls back to the visible title.
    */
-  const composerSessionWorkspace = composerSession
-    ? options.find((option) => option.sessionIds.includes(composerSessionId))
-      ?? options.find((option) => samePath(option.path, composerSession.cwd))
-      ?? null
-    : null;
+  const composerSessionWorkspace = composerSession ? sessionIndex.workspaceForSession(composerSessionId) : null;
   const composerWorkspaceId = composerSessionWorkspace?.workspaceId
     ?? resolveComposerWorkspace(composer.workspaceTitle, options);
   const composerTopics = composerWorkspaceId ? store.topicsOf(composerWorkspaceId) ?? [] : [];
@@ -2542,7 +2537,7 @@ export function OverlayPanel({ actions, schedules }) {
       {dialog?.type === 'delete' ? (
         <DeleteSessionsDialog
           ids={dialog.ids}
-          titles={titles}
+          byId={list.byId}
           schedules={schedulesById}
           onClose={() => {
             setDialog(null);
@@ -2571,7 +2566,8 @@ export function OverlayPanel({ actions, schedules }) {
 
       {outcome ? (
         <BatchResultDialog
-          outcome={{ ...outcome, titles }}
+          outcome={outcome}
+          byId={list.byId}
           busy={progress !== null}
           progress={progress}
           onClose={() => {
@@ -2729,11 +2725,14 @@ export function OverlayPanel({ actions, schedules }) {
         <div className="dts-scroll" ref={scrollRef}>
           <TopicTree
             tree={tree}
-            prefs={prefs}
+            language={language}
+            selectMode={prefs.selectMode}
+            revealedBuckets={revealedBuckets}
             reveal={revealedTopic}
             located={located?.id ?? null}
             menuOwner={menuOwner}
-            selection={selectedIds}
+            selectedIds={selectedIds}
+            selectionBySection={selectionBySection}
             schedules={schedulesById}
             onOpenSession={treeHandlers.onOpenSession}
             onMenu={treeHandlers.onMenu}

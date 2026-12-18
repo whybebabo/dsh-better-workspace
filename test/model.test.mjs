@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildTree, buildWorkspaceList, buildWorkspaceOptions, withWorkspaceCounts, locateSessionPlan, mainSessionId, basename, samePath, moveWithin, orderByManual, promoteSessionOrder, REVEAL_LIMIT, SEARCH_RESULT_LIMIT, isSideThread, sideThreadOwner, topicOfSession, ungroupedSessionIds, workspaceSessionIds, DEFAULT_TOPIC_ID, UNGROUPED_WORKSPACE_ID } from '../client/model.js';
-import { setLanguage } from '../client/i18n.js';
+import { buildTree, buildWorkspaceList, buildWorkspaceOptions, createSessionIndex, createTreeProjection, withWorkspaceCounts, locateSessionPlan, mainSessionId, basename, samePath, moveWithin, orderByManual, promoteSessionOrder, REVEAL_LIMIT, SEARCH_RESULT_LIMIT, isSideThread, sideThreadOwner, topicOfSession, ungroupedSessionIds, workspaceSessionIds, DEFAULT_TOPIC_ID, UNGROUPED_WORKSPACE_ID } from '../client/model.js';
+import { getLanguage, locale, setLanguage } from '../client/i18n.js';
+import { formatRelative, relativeTimeChanged } from '../client/time.js';
 
 const WS_A = 'ws_a';
 const WS_B = 'ws_b';
@@ -251,6 +252,35 @@ test('search matches title, workspace and topic names and caps results', () => {
   assert.equal(capped.groups.flatMap(flatten).length, 100);
 });
 
+test('search rejects nonmatches before building rows in real and virtual buckets', () => {
+  const base = fixture();
+  base.list.byId.stray = { id: 'stray', title: 'Outside', cwd: '/other' };
+  base.list.byId.old = { id: 'old', title: 'Older', cwd: '/other' };
+  base.archivedIds.push('old');
+  const reads = [];
+  const statuses = { get(id) { reads.push(id); } };
+  const tree = buildTree({ ...base, statuses, prefs: { showArchived: true }, query: 'no-such-title' });
+  assert.deepEqual(tree.groups, []);
+  assert.deepEqual(reads, [], 'no matching group needs either row status or an overview');
+  assert.deepEqual(buildTree({ ...base, statuses, query: 'outside' }).groups.flatMap(flatten), ['stray']);
+  assert.ok(reads.includes('stray'), 'a matching row still reads its status');
+});
+
+test('only a further match truncates search across the workspace and ungrouped boundary', () => {
+  const input = crowded({ count: SEARCH_RESULT_LIMIT });
+  const extra = { id: 'extra', title: 'Unrelated', cwd: '/other' };
+  input.list.byId.extra = extra;
+  const query = '会话';
+  const exact = buildTree({ ...input, query });
+  assert.equal(exact.matched, SEARCH_RESULT_LIMIT);
+  assert.equal(exact.truncated, false);
+  extra.title = '另一个会话';
+  const capped = buildTree({ ...input, query });
+  assert.equal(capped.matched, SEARCH_RESULT_LIMIT);
+  assert.equal(capped.truncated, true);
+  assert.deepEqual(capped.groups.flatMap(flatten), input.items[0].sessionIds);
+});
+
 test('sessions missing from the workspace record still surface by cwd', () => {
   const built = buildTree({ ...fixture(), prefs: {}, query: '' });
   const alpha = built.groups.find((group) => group.workspaceId === WS_A);
@@ -457,6 +487,71 @@ test('a provided path index is authoritative; a missing key does not rescan ever
     'an index that has no key means no straggler, not a full scan',
   );
   assert.deepEqual(workspaceSessionIds({ workspace, byId }), ['ses_for_empty'], 'without an index the fallback still finds it');
+});
+
+test('counts, tree, locate and promotion share one lazy snapshot membership pass', () => {
+  const input = fixture();
+  const { items, list, archivedIds } = input;
+  const workspaces = buildWorkspaceList({ items });
+  const { byId } = list;
+  let cwdReads = 0;
+  byId.loose = { id: 'loose', updatedAt: 100, get cwd() { cwdReads += 1; return 'd:/WORK/Alpha/'; } };
+  byId.old = { id: 'old', updatedAt: 200, cwd: '/outside' };
+  byId.other = { id: 'other', updatedAt: 300, cwd: '/outside' };
+  archivedIds.push('old');
+  list.current = 'ses_9';
+  const sessionIndex = createSessionIndex({ workspaces, list });
+  assert.equal(sessionIndex.currentSessionId, 'ses_1', 'main view wins over list.current');
+  assert.equal(sessionIndex.workspaceForSession('ses_1').workspaceId, WS_A);
+  assert.equal(cwdReads, 0, 'a seated composer on the rail needs no membership pass');
+  const options = withWorkspaceCounts({ workspaces, list, archivedIds, sessionIndex });
+  assert.equal(options[0].visibleCount, 4);
+  assert.equal(cwdReads, 1);
+  assert.equal(sessionIndex.idsFor(items[0]), sessionIndex.idsFor(options[0]), 'reuse across normalized workspace objects');
+  assert.deepEqual(sessionIndex.ungroupedIds, ['other', 'old']);
+  const tree = buildTree({ ...input, sessionIndex, query: 'API' });
+  assert.deepEqual(tree.groups.flatMap(flatten), ['ses_2']);
+  const plan = locateSessionPlan({ ...input, sessionIndex, tree, prefs: {}, currentId: 'old' });
+  assert.equal(plan.workspaceId, UNGROUPED_WORKSPACE_ID);
+  assert.equal(plan.hiddenArchived, true);
+  const full = buildTree({ ...input, sessionIndex, prefs: { showArchived: true } });
+  assert.deepEqual(flatten(full.groups.at(-1)), ['other', 'old']);
+  assert.ok(flatten(full.groups[0]).includes('loose'));
+  const previousUpdatedAt = promoteSessionOrder({ workspaces, byId, sessionIndex }).updatedAt;
+  previousUpdatedAt.set('ses_2', 1);
+  const result = promoteSessionOrder({ workspaces, byId, sessionIndex, previousUpdatedAt });
+  assert.equal(result.sessionOrder[WS_A][0], 'ses_2');
+  assert.equal(result.sessionOrder[WS_B], undefined);
+  assert.equal(cwdReads, 1, 'later consumers must not rebuild the path index');
+});
+
+test('manual order breaks highlight ties without changing the composer owner', () => {
+  const input = fixture();
+  const [alpha, beta] = input.items;
+  beta.path = alpha.path;
+  const prefs = { workspaceOrder: [WS_B, WS_A] };
+  const index = () => createSessionIndex({ workspaces: buildWorkspaceList(input), list: input.list });
+  const recorded = index();
+  assert.equal(buildTree({ ...input, prefs, sessionIndex: recorded }).currentWorkspaceId, WS_A, 'explicit account wins');
+  alpha.sessionIds = alpha.sessionIds.filter((id) => id !== 'ses_1');
+  const sessionIndex = index();
+  assert.equal(buildTree({ ...input, sessionIndex }).currentWorkspaceId, WS_A);
+  assert.equal(buildTree({ ...input, sessionIndex, prefs }).currentWorkspaceId, WS_B, 'first displayed path wins');
+  assert.equal(sessionIndex.workspaceForSession('ses_1').workspaceId, WS_A, 'composer follows host order');
+});
+
+test('idle promotion refreshes timestamps without looking up membership', () => {
+  const { items: workspaces } = fixture();
+  const byId = {
+    ses_1: { id: 'ses_1', updatedAt: 20, get cwd() { assert.fail('unneeded path lookup'); } },
+    ses_2: { id: 'ses_2', updatedAt: NaN },
+  };
+  const previousUpdatedAt = new Map([['ses_1', 30], ['removed', 10]]);
+  const sessionOrder = { [WS_A]: ['ses_2', 'ses_1'] };
+  const idle = promoteSessionOrder({ workspaces, byId, previousUpdatedAt, sessionOrder });
+  assert.equal(idle.changed, false);
+  assert.equal(idle.sessionOrder, sessionOrder);
+  assert.deepEqual(idle.updatedAt, new Map([['ses_1', 20], ['ses_2', 0]]));
 });
 
 test('a session created after a drag keeps its host position instead of sinking to the bottom', () => {
@@ -726,6 +821,72 @@ test('a tick inside the same minute reuses rows, a new minute does not', () => {
   assert.notEqual(changed[0].timeLabel, previous.find((row) => row.id === changed[0].id).timeLabel);
 });
 
+test('status and title changes reuse a time label until its minute, timestamp or language changes', () => {
+  const now = 1_800_000_000_000;
+  const input = crowded({ count: 1 });
+  const session = input.list.byId.ses_0;
+  session.updatedAt = now - 3_600_000;
+  const read = (options = {}) => buildTree({ ...input, now, ...options }).groups[0].sections[0].rows[0];
+  const language = getLanguage();
+  const key = 'time.hours';
+  const descriptor = Object.getOwnPropertyDescriptor(locale.zh, key);
+  let formats = 0;
+  try {
+    setLanguage('zh');
+    Object.defineProperty(locale.zh, key, { configurable: true, get() { formats += 1; return descriptor.value; } });
+    const first = read();
+    assert.equal(first.timeLabel, '1小时');
+    assert.equal(formats, 1);
+    const statuses = new Map([[session.id, { running: true }]]);
+    session.displayTitle = '改名';
+    const changed = read({ statuses, now: now + 20_000 });
+    assert.equal(changed.title, '改名');
+    assert.equal(changed.running, true);
+    assert.equal(formats, 1, 'refreshing other fields skips the formatter');
+    assert.equal(read({ statuses, now: now + 60_000 }), changed, 'an unchanged label preserves the row');
+    assert.equal(read({ statuses, now: now + 62_000 }), changed);
+    assert.equal(formats, 2, 'refresh once in the new minute');
+    session.updatedAt -= 3_600_000;
+    assert.equal(read({ statuses, now: now + 62_000 }).timeLabel, '2小时');
+    assert.equal(formats, 3);
+    setLanguage('en');
+    assert.equal(read({ statuses, now: now + 62_000 }).timeLabel, '2h');
+    assert.equal(first.timeLabel, '1小时', 'old render data is immutable');
+  } finally {
+    Object.defineProperty(locale.zh, key, descriptor);
+    setLanguage(language);
+  }
+});
+
+test('cached rows follow pending kind, completion, pin, archive, main view and topic metadata', () => {
+  const input = crowded({ count: 2 });
+  const now = 1_800_000_000_000;
+  const topic = { id: 'custom', name: 'Plan', emoji: '📋' };
+  const statuses = new Map();
+  const read = () => buildTree({
+    ...input, now, statuses, prefs: { showArchived: true },
+    topicsOf: () => [topic], assignmentsOf: () => ({ ses_0: topic.id }),
+  }).groups[0].sections.flatMap((s) => s.rows).find((row) => row.id === 'ses_0');
+  const first = read();
+  assert.equal(first.isCurrent, false);
+  assert.equal(read(), first);
+  statuses.set('ses_0', { pendingInteraction: { kind: 'question' } });
+  assert.equal(read().pendingKind, 'question');
+  statuses.set('ses_0', { completionUnread: true });
+  assert.equal(read().status, 'done');
+  input.pinnedIds.push('ses_0');
+  assert.equal(read().pinned, true);
+  input.archivedIds.push('ses_0');
+  assert.equal(read().archived, true);
+  input.list.current = 'ses_0';
+  assert.equal(read().isCurrent, true);
+  topic.name = 'Next';
+  assert.equal(read().topicName, 'Next');
+  topic.emoji = '✅';
+  assert.equal(read().topicEmoji, '✅');
+  assert.equal(first.topicName, 'Plan');
+});
+
 test('a changed field rebuilds only the affected row', () => {
   const input = { ...fixture(), prefs: {}, query: '', now: 1_700_000_000_000 };
   const before = buildTree(input);
@@ -751,6 +912,135 @@ test('a status flip rebuilds the row it touches and the sections above it', () =
   const rebuilt = rowsOf(alphaAfter).filter((row, index) => row !== rowsOf(alphaBefore)[index]);
   assert.deepEqual(rebuilt.map((row) => row.id), ['ses_3'], 'exactly one row is rebuilt');
   assert.equal(rebuilt[0].running, true);
+});
+
+test('incremental updates skip grouping, untouched workspaces and unchanged status payloads', () => {
+  const input = fixture();
+  let lookups = 0;
+  const project = createTreeProjection({ ...input, topicsOf() { lookups++; return []; } });
+  const now = 1_800_000_000_000;
+  const first = project({ now, statuses: new Map() });
+  assert.ok(lookups > 0);
+  lookups = 0;
+  Object.defineProperty(input.list.byId.ses_9, 'running', { get() { assert.fail('unrelated workspace read'); } });
+  const status = { pendingInteraction: { kind: 'question' }, running: false };
+  const update = () => project({ now, statuses: new Map([['ses_1', status]]) });
+  const next = update();
+  assert.equal(next.groups[1], first.groups[1]);
+  assert.equal(next.groups[0].statusKind, 'question');
+  assert.equal(first.groups[0].status, 'ongoing', 'previous renders are immutable');
+  status.progress = 0.5;
+  assert.equal(update(), next, 'irrelevant changes preserve the tree itself');
+  status.pendingInteraction.kind = 'approval';
+  assert.equal(update().groups[0].statusKind, 'approval', 'an entry shared by successive snapshots can change');
+  delete status.pendingInteraction;
+  assert.equal(update().groups[0].status, null, 'explicit false overrides the session');
+  assert.equal(project({ now, statuses: new Map() }).groups[0].status, 'ongoing', 'removal restores the fallback');
+  assert.equal(lookups, 0);
+});
+
+test('incremental workspace warnings retain hidden members and the manual order before pinning', () => {
+  const input = fixture({ topics: { [WS_A]: [{ id: 'design', name: '设计' }] }, assignments: { [WS_A]: { ses_1: 'design' } } });
+  const now = 1_800_000_000_000;
+  const statuses = new Map([
+    ['ses_3', { pendingInteraction: { kind: 'question' } }],
+    ['ses_2', { pendingInteraction: { kind: 'approval' } }],
+    ['ses_arch', { pendingInteraction: { kind: 'plan-review' } }],
+  ]);
+  for (const filter of [{ query: '设计' }, { prefs: { topicFilter: 'design' } }, {}, { prefs: { sessionOrder: { [WS_A]: ['ses_3', 'ses_2'] } } }]) {
+    const base = { ...input, ...filter };
+    const project = createTreeProjection(base);
+    const previous = project({ now, statuses: new Map() });
+    const next = project({ now, statuses });
+    assert.deepEqual(next, buildTree({ ...base, now, statuses }));
+    assert.equal(next.groups[0].statusKind, filter.prefs?.sessionOrder ? 'question' : 'approval');
+    if (filter.query || filter.prefs?.topicFilter) {
+      assert.equal(next.groups[0].sections, previous.groups[0].sections, 'only the hidden warning changed');
+    }
+    assert.deepEqual(project({ now, statuses: new Map() }), previous);
+  }
+});
+
+test('incremental updates cover duplicate owners, virtual and archived rows and legacy status stores', () => {
+  const base = { ...fixture(), prefs: { showArchived: true } };
+  base.items[1].sessionIds.push('ses_2');
+  for (const id of ['stray', 'old']) base.list.byId[id] = { id, cwd: '/other' };
+  base.archivedIds.push('old');
+  const project = createTreeProjection(base);
+  const now = 1_800_000_000_000;
+  const entries = ['ses_2', 'ses_arch', 'old', 'stray'].map((id) => [id, { completionUnread: true }]);
+  const map = new Map(entries);
+  // Change the shared id alone so a second change cannot incidentally refresh its other owner.
+  const shared = new Map([entries[0]]);
+  const legacy = { get: (id) => id === 'old' ? { running: true } : undefined };
+  for (const statuses of [new Map(), shared, map, legacy, map, undefined]) {
+    const next = project({ now, statuses });
+    assert.deepEqual(next, buildTree({ ...base, now, statuses }));
+    if (statuses === shared) assert.deepEqual(next.groups.map((group) => group.status), ['done', 'done', null]);
+    if (statuses === map) {
+      assert.deepEqual(next.groups.map((group) => group.status), ['done', 'done', 'done']);
+      for (const section of next.groups.flatMap((g) => g.sections).filter((s) => s.kind === 'archived')) {
+        assert.equal(section.status, null);
+        assert.equal(section.rows[0].completed, true);
+      }
+    }
+  }
+});
+
+test('incremental search updates the overview beyond the result limit without widening the list', () => {
+  const input = { ...crowded({ count: SEARCH_RESULT_LIMIT + 5 }), query: '会话' };
+  const project = createTreeProjection(input);
+  const now = 1_800_000_000_000;
+  const first = project({ now });
+  assert.equal(first.truncated, true);
+  const statuses = new Map([[input.list.current, { pendingInteraction: { kind: 'plan-review' } }]]);
+  const next = project({ now, statuses });
+  assert.equal(next.groups[0].sections, first.groups[0].sections);
+  assert.equal(next.groups[0].statusKind, 'plan-review');
+  assert.deepEqual(next, buildTree({ ...input, now, statuses }));
+});
+
+test('relative label changes follow the formatter across unit boundaries, jumps and clock resets', () => {
+  const start = 1_800_000_000_000;
+  const minute = 60_000;
+  for (const age of [0, 1, 2, 60, 120, 1440, 2880, 43200, 86400, 518400, 1036800]) {
+    const now = start + age * minute;
+    for (const then of [now - 1, now + 1, now + minute, now - 3600 * minute, now + 800000 * minute]) {
+      assert.equal(relativeTimeChanged(start, then, now), formatRelative(start, then) !== formatRelative(start, now));
+    }
+  }
+  for (const stamp of [0, NaN, undefined, start + 10_000]) assert.equal(relativeTimeChanged(stamp, start, start + minute), false);
+});
+
+test('incremental clock and status updates compose, skip stable labels and recover after a locale switch', () => {
+  const now = 1_800_000_000_000;
+  const input = crowded({ count: 3 });
+  input.list.byId.ses_0.updatedAt = now - 30_000;
+  input.list.byId.ses_1.updatedAt = now - 3_600_000;
+  input.list.byId.ses_2.updatedAt = now - 3_600_000;
+  const project = createTreeProjection(input);
+  const original = getLanguage();
+  const rows = (tree) => tree.groups[0].sections[0].rows;
+  try {
+    setLanguage('zh');
+    const previous = project({ now });
+    // Other rows in this section change, but this hour label stays current.
+    const stable = input.list.byId.ses_1;
+    let timestampReads = 0;
+    Object.defineProperty(stable, 'updatedAt', { get() { timestampReads++; return now - 3_600_000; } });
+    const statuses = new Map([['ses_2', { completionUnread: true }]]);
+    const next = project({ now: now + 60_000, statuses });
+    assert.equal(rows(next)[0].timeLabel, '1分钟');
+    assert.equal(rows(next)[1], rows(previous)[1]);
+    assert.equal(timestampReads, 0);
+    assert.equal(rows(next)[2].completed, true);
+    assert.equal(rows(previous)[0].timeLabel, '刚刚');
+    assert.deepEqual(project({ now }), previous);
+    setLanguage('en');
+    assert.equal(rows(project({ now }))[1].timeLabel, '1h');
+  } finally {
+    setLanguage(original);
+  }
 });
 
 test('the row cache does not grow with sessions the host dropped', () => {

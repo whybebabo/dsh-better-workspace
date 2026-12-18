@@ -1,8 +1,32 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { candidateLevel, couldReorder, MOTION_LEVELS, movedLevel, ROW_GLIDE_MS } from '../client/motion.js';
+import { candidateLevel, couldReorder, createMotionKeys, MOTION_LEVELS, movedLevel, ROW_GLIDE_MS } from '../client/motion.js';
 
 const row = (level, key, top = 0) => ({ level, key, top, left: 0 });
+
+test('motion keys skip untouched branches and survive status changes but follow structural edits', () => {
+  const keysFor = createMotionKeys();
+  let reads = 0;
+  const other = { id: 'tp_default', kind: 'topic', rows: [{ get id() { reads += 1; return 'other'; } }] };
+  const group = (workspaceId, sections) => ({ workspaceId, sections });
+  const first = { id: 'tp_default', kind: 'topic', rows: [{ id: 'a' }, { id: 'b' }] };
+  const base = keysFor([group('w', [first, other])]);
+  assert.equal(reads, 1);
+  const update = { ...first, rows: [{ id: 'a', running: true }, first.rows[1]] };
+  const same = keysFor([group('w', [update, other])]);
+  assert.equal(same, base);
+  assert.equal(candidateLevel(base, same), null);
+  assert.equal(reads, 1, 'the unchanged section was never enumerated again');
+  const swapped = { ...first, rows: [...first.rows].reverse() };
+  const moved = keysFor([group('w', [swapped, other])]);
+  assert.equal(candidateLevel(same, moved), 'session');
+  const replacement = keysFor([group('w', [{ ...swapped, rows: [{ id: 'b' }, { id: 'new' }] }, other])]);
+  assert.deepEqual(replacement.session, ['b', 'new', 'other']);
+  assert.equal(candidateLevel(moved, replacement), null);
+  const split = keysFor([group('w', [swapped]), group('x', [other])]);
+  assert.deepEqual(split.topic, ['w:topic:tp_default', 'x:topic:tp_default']);
+  assert.equal(candidateLevel(split, keysFor([group('x', [other]), group('w', [swapped])])), 'workspace');
+});
 
 test('the glide is armed only when a level kept its rows but changed their order', () => {
   const keys = { workspace: ['ws_a', 'ws_b'], topic: ['ws_a:topic:tp_1'], session: ['ses_1', 'ses_2'] };

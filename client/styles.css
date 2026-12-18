@@ -611,22 +611,34 @@ html[data-platform='darwin'] [data-dts-covered] {
   white-space: nowrap;
 }
 
-/* Hovering a clipped title reveals the tail (native list behaviour): the offset itself is
-   written per frame by `session-row.jsx`, which stops at the far edge. A CSS keyframe
-   animation cannot express "crawl there and rest" without also owning the clock, which is why
-   the old `infinite alternate` rule was replaced instead of being shortened. */
+/* The resting hover styles show the tail. During travel, fade both clipped edges;
+   the zero-duration animation holds the extra fade only for its delay. */
 .dts-row__text.is-marquee {
   text-overflow: clip;
+  mask-image: linear-gradient(to right, transparent, black 12px);
+  animation: dts-marquee-edges 0s var(--dts-marquee-duration) backwards;
 }
 
-.dts-row__scroll {
+@keyframes dts-marquee-edges {
+  from { mask-image: linear-gradient(to right, transparent, black 12px, black calc(100% - 12px), transparent); }
+}
+
+/* Keep the text inline at rest so the ellipsis can break between characters. */
+.dts-row__text.is-marquee > .dts-row__scroll {
   display: inline-block;
+  transform: translateX(var(--dts-marquee-x));
+  animation: dts-marquee-travel var(--dts-marquee-duration) linear;
 }
 
-/* Only the row being revealed needs its own compositing layer: `will-change` on every row
-   would reserve one per session in the list. */
-.dts-row__text.is-marquee .dts-row__scroll {
-  will-change: transform;
+@keyframes dts-marquee-travel {
+  from { transform: translateX(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dts-row__text.is-marquee,
+  .dts-row__text.is-marquee > .dts-row__scroll {
+    animation: none;
+  }
 }
 
 /* Drop position for row reordering: a hairline where the row would land. It fades in from a
