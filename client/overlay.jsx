@@ -2285,11 +2285,12 @@ export function OverlayPanel({ actions, schedules }) {
    * The composer's picker exposes a *title*, never an id, and titles are not unique (two
    * folders named "app"). The session itself is the authority: its workspace record or `cwd`
    * identifies the sidecar bucket the chip may write to. Only a blank session that the host
-   * has not accounted yet falls back to the visible title.
+   * has not accounted yet on a legacy host falls back to the visible title.
    */
   const composerSessionWorkspace = composerSession ? sessionIndex.workspaceForSession(composerSessionId) : null;
   const composerWorkspaceId = composerSessionWorkspace?.workspaceId
-    ?? resolveComposerWorkspace(composer.workspaceTitle, options);
+    ?? (options.some((w) => w.defaultEnvironmentId != null)
+      ? null : resolveComposerWorkspace(composer.workspaceTitle, options));
   const composerTopics = composerWorkspaceId ? store.topicsOf(composerWorkspaceId) ?? [] : [];
   const composerAssignedId = composerWorkspaceId && composerSessionId
     ? topicOfSession({

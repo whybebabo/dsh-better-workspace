@@ -547,3 +547,66 @@ test('the delete routes do not hand out the absolute storage path', async () => 
     assert.equal('home' in executed.json.result, false, 'and the execute reply carries the same shape');
   });
 });
+
+test('0.4 rejects foreign and unassigned topic writes without inferring ownership from directories', async () => {
+  await withHome(async home => {
+    const rows = [{ id: 'ws_a', defaultEnvironmentId: 'env_a', sessionIds: ['ses_a'] },
+      { id: 'ws_b', defaultEnvironmentId: 'env_b', sessionIds: [] }];
+    const { find } = await boot({ home, services: {
+      workspaceRegistry: { environments: {}, list: () => rows },
+    } });
+    for (const path of ['/assign', '/topics/create']) {
+      for (const [workspaceId, id] of [['ws_b', 'ses_a'], ['ws_a', 'ses_none'], ['ws_missing', 'ses_a']]) {
+        const r = await call(find(API + path), fakeRequest({ body: { workspaceId, sessionIds: [id], name: 'Group', expectedRevision: 0 } }));
+        assert.equal(r.status, 400);
+        assert.equal(r.json.code, 'cross-workspace');
+      }
+    }
+    const r = await call(find(API + '/topics/create'), fakeRequest({ body: { workspaceId: 'ws_a', sessionIds: ['ses_a'], name: 'Group', expectedRevision: 0 } }));
+    assert.equal(r.status, 200);
+    rows[0].sessionIds = [];
+    const moved = await call(find(API + '/assign'), fakeRequest({ body: { workspaceId: 'ws_a', sessionIds: ['ses_a'], expectedRevision: 1 } }));
+    assert.equal(moved.status, 400);
+  });
+});
+
+test('0.4 does not scan persisted sessions or adopt an unassigned session by cwd', async () => {
+  await withHome(async home => {
+    let scanned = false;
+    const { find } = await boot({ home, services: {
+      workspaceRegistry: { environments: {}, list: () => [{ id: 'ws_a', defaultEnvironmentId: 'env_a', sessionIds: [] }], table: new Map() },
+      sessionPersistence: { list: async () => { scanned = true; return []; } },
+    } });
+    const r = await call(find(API + '/sessions/adopt'), fakeRequest({ body: {} }));
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.json.result.adopted, []);
+    assert.equal(scanned, false);
+  });
+});
+
+test('0.4 deletion uses registry reservations, propagates cascades and never removes files after a host refusal', async () => {
+  await withHome(async home => {
+    const id = 'ses_reserved';
+    const dir = join(home, 'sessions', '--project--', id);
+    await mkdir(dir, { recursive: true });
+    const file = join(dir, 'session.v4.jsonl');
+    await writeFile(file, JSON.stringify({ type: 'session', version: 4, id, cwd: '/project' }) + '\n');
+    const old = new Date(Date.now() - 60000);
+    await utimes(file, old, old);
+    const calls = [];
+    const registry = { environments: {}, async deleteSession(sid) {
+      calls.push(sid);
+      if (calls.length === 1) throw Object.assign(new Error('busy'), { code: 'reserved' });
+      return [sid, 'child'];
+    } };
+    const { find } = await boot({ home, services: { workspaceRegistry: registry } });
+    const execute = () => call(find(API + '/delete/execute'), fakeRequest({ body: { sessionIds: [id], confirm: true } }));
+    const refused = await execute();
+    assert.equal(refused.json.result.items[0].code, 'reserved');
+    const success = await execute();
+    assert.deepEqual(calls, [id, id]);
+    assert.equal(success.json.result.summary.deleted, 1);
+    assert.deepEqual(success.json.result.items[0].subagentsRemoved, ['child']);
+    assert.ok((await import('node:fs')).existsSync(file), 'only the registry may touch the artifact');
+  });
+});

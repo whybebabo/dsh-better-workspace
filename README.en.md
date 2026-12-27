@@ -30,7 +30,7 @@ The plugin does not take over the rest of DSH: when the sidebar is collapsed to 
 
 ### Requirements
 
-- DeepSeek Harness Desktop or Web `0.2.3-alpha.4` (releases from 0.2.1 on also work);
+- DeepSeek Harness Web or Desktop. Tested on Web `0.4.0-rc.1`. Older hosts retain the legacy directory logic.
 - Node.js `^24.22.3 || >=26.13.1` (the range DSH 0.2.3 itself declares; 0.2.2 and earlier still run on Node 22);
 - [Git](https://git-scm.com/) on the machine when installing through `github:`.
 
@@ -244,15 +244,9 @@ The lock is released only by its owner: the lock file carries a token that is co
 
 **Topic rules:** a session belongs to at most one group; groups are scoped per workspace; deleting a group only clears assignments; every workspace (including ones that have not been written to the sidecar yet) has a virtual system default group; archiving does not change assignment; deleting a session cleans up its assignment. The virtual "ungrouped" bucket only holds **unarchived** sessions with no workspace; archived sessions appear only in their workspace's Archived bucket.
 
-### Workspace membership repair
+### Workspace membership
 
-Which workspace a session belongs to is the host's decision: if the artifact header's `cwd` canonicalizes to a registered workspace path, that workspace should account for the session in its `sessionIds`. The host only does that on its own `session.create` path, so a session can end up with a matching `cwd` and no accounting slot when:
-
-- a workspace was deleted and re-created (`sessionIds` went with the old record);
-- the host crashed or the window closed between the header write and `attachSession`;
-- the session was resumed through a different path (for example reusing an older blank record).
-
-The native list treats those as "no workspace accounts for it" and shows them in the trailing Ungrouped bucket. No data is lost, but it looks lost — especially after the plugin is removed, where they simply stay in Ungrouped. On the panel's first on-screen pass the plugin calls `/sessions/adopt` (at most 200 repairs per pass; the rest continues on the next refresh), which uses only the official `workspace.attachSession(id)` to put **those and only those** sessions back (that command re-validates `cwd`, refuses a mismatch, and prepends the id, so a repaired session lands first in its workspace, exactly like a new one). Workspace paths are canonicalized with `realpath`, so a workspace registered through a symlinked spelling still matches its sessions. Subagent children, archived sessions, sessions that already have a workspace, and sessions whose `cwd` no longer resolves are never touched; a refused attach is reported per id instead of forced. The panel reports "restored N session(s) to their workspace", and says how many are deferred when one pass hits the cap.
+DSH 0.4 allows workspaces to share directories and display names. The panel uses each workspace’s ID and its explicit `sessionIds` for the tree, composer, counts, and bulk selection. Unassigned sessions stay in Ungrouped, even when their working directory matches an existing workspace. Directory-based repair runs only on legacy hosts.
 
 ## Host routes
 
@@ -269,7 +263,7 @@ DSH 0.2.3 put its own authorization fence in front of these routes (default `req
 | `POST` | `/topics/delete` | Delete a group (sessions return to the default group) |
 | `POST` | `/topics/reorder` | Reorder groups |
 | `POST` | `/assign` | File sessions into a group |
-| `POST` | `/sessions/adopt` | Re-attach sessions whose `cwd` belongs to a workspace but which the host never accounted (idempotent; safe to repeat) |
+| `POST` | `/sessions/adopt` | No-op on 0.4. Reconcile missing directory matches on legacy hosts. |
 | `POST` | `/delete/preview` | Per-item deletion verdicts |
 | `POST` | `/delete/execute` | Perform the deletion |
 
@@ -277,7 +271,7 @@ Every write **must** carry `expectedRevision` (missing → `400 revision-require
 
 "Show in folder / Open in app" does not go through this plugin's own routes: it calls the host's `@deepseek-ai/dsh-host-open-in-app` surface — `GET /open-in-app/apps` (catalog), `GET /open-in-app/icon/<id>` (real app icons) and `POST /open-in-app/open` (launch) — so detection, order, icons and launch behavior all follow the host; the plugin only wires the two commands into its own menus.
 
-`/assign` and `/topics/create` carry one more guard: when the host can **prove** a session's `cwd` belongs to a different registered workspace, the request is refused with `400 cross-workspace`. It is allowed through when `workspaceRegistry` / `sessionPersistence` is missing or the session is not accounted yet — which is exactly the case for a brand-new session.
+On 0.4, `/assign` and `/topics/create` reject a missing workspace or nonmember session with `400 cross-workspace`. The legacy check compares directories.
 
 ## Fallback behavior
 
@@ -292,6 +286,9 @@ The client entry declares only `inject: ['slots']`: cordis throws on property ac
 The panel **hides completely and hands the native UI back** whenever: the sidebar is collapsed to the rail, the viewport is narrower than 1024, the region is narrower than 180, region measurement fails, host routes are unreachable, or `config.enabled: false`.
 
 ## Deletion safety boundaries
+
+On 0.4 the panel retains its preview and checks, then asks `workspaceRegistry.deleteSession` to stop writers, reserve logs and delete the session tree. A host refusal ends the operation. Direct artifact removal below applies only to legacy hosts.
+
 
 DSH has no host-side command to delete a session, so the plugin implements one with a "refuse rather than risk it" rule. After removing the log it clears the host's in-memory session, workspace accounting, archive/pin records and projection cache through the `sessions` / `workspaceRegistry` / `storageDomain` services, so a deleted session does not linger in the sidebar or search. The boundaries:
 

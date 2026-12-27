@@ -39,7 +39,7 @@ export function createHostActions(ctx) {
    * must only cost the status dots, never the whole panel.
    */
   const sessionStatus = () => {
-    const table = service('uiSession.sessionStatus');
+    const table = service('uiSession:sessionStatus') ?? service('uiSession.sessionStatus');
     if (table) return table;
     try {
       return uiSession()?.sessionStatus ?? null;

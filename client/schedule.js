@@ -140,7 +140,7 @@ export function createScheduleStore(ctx) {
    * and both native surfaces stayed blank. Only the dotted service name resolves.
    */
   const scheduleFace = () => {
-    const namespace = service(ctx, 'remote.schedule');
+    const namespace = service(ctx, 'remote:schedule') ?? service(ctx, 'remote.schedule');
     if (namespace && typeof namespace.catalog === 'function') return namespace;
     return null;
   };

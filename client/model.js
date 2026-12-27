@@ -100,6 +100,7 @@ function toSet(value) {
 function normalizeWorkspaces(items) {
   return (items ?? []).map((item) => ({
     workspaceId: item.workspaceId,
+    ...(item.defaultEnvironmentId != null ? { defaultEnvironmentId: item.defaultEnvironmentId } : {}),
     path: item.path ?? '',
     title: item.title || basename(item.path || '') || item.workspaceId,
     sessionIds: item.sessionIds ?? [],
@@ -494,15 +495,19 @@ export function promoteSessionOrder({ workspaces, byId, sessionIndex, previousUp
 
   const index = sessionIndex ?? createSessionIndex({ workspaces, list: { byId: sessions } });
   const advancedPaths = new Set();
-  for (const id of advanced) {
-    const key = pathKey(sessions[id].cwd);
-    if (key) advancedPaths.add(key);
+  const legacyPaths = workspaces?.some((w) => w.defaultEnvironmentId == null);
+  if (legacyPaths) {
+    for (const id of advanced) {
+      const key = pathKey(sessions[id]?.cwd);
+      if (key) advancedPaths.add(key);
+    }
   }
   let changed = false;
   let nextOrder = stored;
   for (const workspace of Array.isArray(workspaces) ? workspaces : []) {
     // A straggler can be active before attachSession. Check both membership routes.
-    if (!advancedPaths.has(pathKey(workspace.path)) && !workspace.sessionIds?.some((id) => advanced.has(id))) continue;
+    const legacyMatch = workspace.defaultEnvironmentId == null && advancedPaths.has(pathKey(workspace.path));
+    if (!legacyMatch && !workspace.sessionIds?.some((id) => advanced.has(id))) continue;
     const ids = index.idsFor(workspace);
     const promoted = ids.filter((id) => advanced.has(id))
       .sort((left, right) => updatedAt.get(right) - updatedAt.get(left));
@@ -524,7 +529,7 @@ const orderBy = orderByManual;
 
 /**
  * Every session id a workspace owns, in the order the tree builds rows from: the workspace's
- * own account first (host order), then sessions whose `cwd` matches the workspace path but
+ * own account first (host order), then, only on pre-environment hosts, sessions whose `cwd` matches the workspace path but
  * which the record has not accounted yet — most recent first, subagents excluded.
  *
  * Exported so drag reordering uses the *same* derivation as rendering. `allSessionIdsInWorkspace`
@@ -540,6 +545,9 @@ export function workspaceSessionIds({ workspace, byId, pathIndex = null }) {
     seen.add(id);
     ordered.push(id);
   }
+  // In 0.4 any number of environments can share a primary directory. Only
+  // the registry's explicit account establishes ownership, even for blanks.
+  if (workspace?.defaultEnvironmentId != null) return ordered;
   const key = pathKey(workspace?.path);
   if (key === '') return ordered;
   // A provided index is authoritative: `get` returning undefined means "no session in this
@@ -655,6 +663,7 @@ export function createSessionIndex({ workspaces = [], list, ids = Object.keys(li
       for (const id of workspace.sessionIds ?? []) {
         if (!recorded.has(id)) recorded.set(id, workspace);
       }
+      if (workspace.defaultEnvironmentId != null) continue;
       const key = pathKey(workspace.path);
       if (key && !paths.has(key)) paths.set(key, workspace);
     }
@@ -663,13 +672,14 @@ export function createSessionIndex({ workspaces = [], list, ids = Object.keys(li
     for (const id of ids) {
       const session = byId[id];
       if (!session || isHiddenChild(session)) continue;
-      const cwd = session.cwd;
+      if (recorded.has(session.id)) continue;
+      const cwd = paths.size ? session.cwd : undefined;
       if (!keys.has(cwd)) keys.set(cwd, pathKey(cwd));
       const key = keys.get(cwd);
       if (paths.has(key)) {
         if (!pathIndex.has(key)) pathIndex.set(key, []);
         pathIndex.get(key).push(session);
-      } else if (!recorded.has(session.id)) {
+      } else {
         strays.push(session);
       }
     }
@@ -697,7 +707,7 @@ export function createSessionIndex({ workspaces = [], list, ids = Object.keys(li
       if (indexed && !orderedWorkspaces) return recorded.get(id) ?? paths.get(pathKey(byId[id]?.cwd));
       const candidates = orderedWorkspaces ?? workspaces;
       return candidates.find((workspace) => workspace.sessionIds?.includes(id))
-        ?? candidates.find((workspace) => samePath(workspace.path, byId[id]?.cwd));
+        ?? candidates.find((workspace) => workspace.defaultEnvironmentId == null && samePath(workspace.path, byId[id]?.cwd));
     },
   };
 }
@@ -1336,7 +1346,7 @@ export function buildWorkspaceList({ items }) {
  * Adds the per-workspace session counts the header renders.
  *
  * The count is the same set the tree renders (`workspaceSessionIds`): the workspace's account
- * plus cwd-matched stragglers. Counting only `workspace.sessionIds` made the dropdown say
+ * plus cwd-matched stragglers on legacy hosts. Counting only `workspace.sessionIds` made the dropdown say
  * "0 sessions" for a workspace whose reopened history the host had not accounted yet, while the
  * tree showed those rows right below it.
  *

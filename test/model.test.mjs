@@ -1358,3 +1358,24 @@ test('a legacy topic filter without an owner still attributes the scope that hid
   assert.equal(plan.found, true);
   assert.equal(plan.hiddenFilter, true, 'the scope, not the topic id, is what hides the row');
 });
+
+test('0.4 ownership follows sessionIds even with shared roots, foreign cwd and an unassigned session', () => {
+  const base = fixture();
+  const items = base.items.map((w, i) => ({ ...w, defaultEnvironmentId: 'env_' + i, title: 'Same', path: 'D:/work/alpha' }));
+  const stray = { id: 'stray', cwd: items[0].path, updatedAt: 999 };
+  const list = { ...base.list, byId: { ...base.list.byId, stray } };
+  const workspaces = buildWorkspaceList({ items });
+  const index = createSessionIndex({ workspaces, list });
+  assert.equal(index.workspaceForSession('stray'), undefined);
+  assert.deepEqual(index.idsFor(workspaces[1]), ['ses_9']);
+  assert.deepEqual(index.ungroupedIds, ['stray']);
+  assert.equal(index.workspaceForSession('stray'), undefined);
+  assert.equal(index.workspaceForSession('ses_9').workspaceId, WS_B);
+  const tree = buildTree({ ...base, items, list, prefs: {}, query: '' });
+  assert.deepEqual(flatten(tree.groups.find(g => g.workspaceId === WS_B)), ['ses_9']);
+  assert.deepEqual(flatten(tree.groups.find(g => g.workspaceId === UNGROUPED_WORKSPACE_ID)), ['stray']);
+  assert.deepEqual(withWorkspaceCounts({ workspaces, list, archivedIds: base.archivedIds }).map(w => w.visibleCount), [3, 1]);
+  const promoted = promoteSessionOrder({ workspaces, byId: list.byId, previousUpdatedAt: new Map() });
+  assert.deepEqual(promoted.sessionOrder[WS_B], ['ses_9']);
+  assert.ok(!promoted.sessionOrder[WS_A].includes('stray'));
+});
