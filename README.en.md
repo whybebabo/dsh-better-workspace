@@ -1,5 +1,5 @@
 > [!IMPORTANT]
-> **The npm account recovery appeal is pending, so new versions cannot be published to npm yet.** Download the [`.tgz` package](https://github.com/whybebabo/dsh-better-workspace/releases/download/v0.2.8/whybebabo-dsh-better-workspace-0.2.8.tgz) from [GitHub Release v0.2.8](https://github.com/whybebabo/dsh-better-workspace/releases/tag/v0.2.8).
+> **The npm account recovery appeal is pending, so new versions cannot be published to npm yet.** Download the [`.tgz` package](https://github.com/whybebabo/dsh-better-workspace/releases/download/v0.2.9/whybebabo-dsh-better-workspace-0.2.9.tgz) from [GitHub Release v0.2.9](https://github.com/whybebabo/dsh-better-workspace/releases/tag/v0.2.9).
 
 English | [简体中文](./README.md)
 
@@ -43,10 +43,10 @@ Three host changes in 0.2.3 are already handled: the client runtime moved to Rea
 
 ### Install from GitHub Releases
 
-Download [`whybebabo-dsh-better-workspace-0.2.8.tgz`](https://github.com/whybebabo/dsh-better-workspace/releases/download/v0.2.8/whybebabo-dsh-better-workspace-0.2.8.tgz) and run the following command from its directory. Leave the archive intact.
+Download [`whybebabo-dsh-better-workspace-0.2.9.tgz`](https://github.com/whybebabo/dsh-better-workspace/releases/download/v0.2.9/whybebabo-dsh-better-workspace-0.2.9.tgz) and run the following command from its directory. Leave the archive intact.
 
 ```sh
-dsh plugin --profile web add ./whybebabo-dsh-better-workspace-0.2.8.tgz
+dsh plugin --profile web add ./whybebabo-dsh-better-workspace-0.2.9.tgz
 ```
 
 ### Older versions on npm
@@ -76,10 +76,10 @@ dsh plugin --profile desktop add @whybebabo/dsh-better-workspace
 Install a tagged release straight from the repository, without npm:
 
 ```bash
-dsh plugin --profile web add github:whybebabo/dsh-better-workspace#v0.2.8
+dsh plugin --profile web add github:whybebabo/dsh-better-workspace#v0.2.9
 ```
 
-Replace `#v0.2.8` with the tag you want. This path also needs Git and pnpm, and still needs no clone.
+Replace `#v0.2.9` with the tag you want. This path also needs Git and pnpm, and still needs no clone.
 
 ### From source
 
@@ -125,10 +125,10 @@ Open the sidebar and click the ▾ next to the Workspace heading, or hover "Work
 
 ### Upgrading
 
-To upgrade to v0.2.8, run the install command from the download directory.
+To upgrade to v0.2.9, run the install command from the download directory.
 
 ```bash
-dsh plugin --profile web add ./whybebabo-dsh-better-workspace-0.2.8.tgz
+dsh plugin --profile web add ./whybebabo-dsh-better-workspace-0.2.9.tgz
 ```
 
 Then restart DSH. Source installs instead use:
