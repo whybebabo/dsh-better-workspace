@@ -59,6 +59,16 @@ export function createHostActions(ctx) {
     return method.apply(target, args);
   }
 
+  // Menus follow the host's access snapshot. A legacy host without this service
+  // still checks the command itself, as does the native workspace editor.
+  function canAccess(kind, id, action) {
+    try {
+      return service('remoteAccess')?.source?.(kind, id, action)?.getSnapshot?.() !== false;
+    } catch {
+      return true;
+    }
+  }
+
   return {
     get sessionStore() {
       return sessions()?.list ?? null;
@@ -69,6 +79,13 @@ export function createHostActions(ctx) {
     },
     get workspaceStore() {
       return workspaces()?.list ?? null;
+    },
+    get environmentStore() {
+      return workspaces()?.environments ?? null;
+    },
+    searchSessions(request, signal) {
+      const target = sessions();
+      return typeof target?.searchStream === 'function' ? target.searchStream(request, signal) : null;
     },
     openSession(sessionId) {
       call(uiWorkspace(), 'openSession', sessionId);
@@ -121,18 +138,16 @@ export function createHostActions(ctx) {
      * the menu never disappears because a service is missing.
      */
     canAccessSession(sessionId, action) {
-      // This runs inside the panel's render (the fork item decides whether to show itself), and
-      // the panel has no error boundary: a service that throws would take the whole shell panel
-      // down. A missing answer means "allowed", exactly like a missing service.
-      try {
-        const access = service('remoteAccess');
-        if (typeof access?.source !== 'function') return true;
-        const source = access.source('session', sessionId, action);
-        if (!source || typeof source.getSnapshot !== 'function') return true;
-        return source.getSnapshot() !== false;
-      } catch {
-        return true;
-      }
+      return canAccess('session', sessionId, action);
+    },
+    canEditWorkspace(workspaceId) {
+      return canAccess('workspace', workspaceId, 'workspace/rename');
+    },
+    get hasWorkspaceEditor() {
+      return typeof uiWorkspace()?.editProject === 'function';
+    },
+    editWorkspace(workspaceId) {
+      return call(uiWorkspace(), 'editProject', workspaceId);
     },
     /**
      * Rename a session the way the host's own rename dialog does.

@@ -49,6 +49,9 @@ let sessionStatusSource;
  */
 let sessionStatusHost = '0.2.3';
 let workspaceSource;
+let environmentSource;
+let editProjectImpl;
+let searchStreamImpl;
 let disposers;
 /** Per-test override for `archiveSession`, so the "needs a stop" path can be exercised. */
 let archiveImpl;
@@ -294,6 +297,7 @@ function applyPlugin(mod) {
    */
   const sessionsService = {
     list: sessionSource,
+    searchStream: searchStreamImpl,
     refresh() { sessionRefreshCalls += 1; },
     /**
      * The host's own rename path (`ui-workspace/src/client/index.ts`):
@@ -350,6 +354,7 @@ function applyPlugin(mod) {
       if (name === 'workspaces') {
         return {
           list: workspaceSource,
+          environments: environmentSource,
           async rename(workspaceId, title) {
             workspaceRenameCalls.push([workspaceId, title]);
           },
@@ -363,6 +368,7 @@ function applyPlugin(mod) {
       }
       if (name === 'uiWorkspace') {
         return {
+          editProject: editProjectImpl,
           openSession() { openSessionCalls += 1; },
           startSession(workspaceId) {
             startSessionCalls += 1;
@@ -445,6 +451,9 @@ beforeEach(async () => {
   archiveImpl = null;
   pinImpl = null;
   remoteAccessImpl = null;
+  environmentSource = undefined;
+  editProjectImpl = undefined;
+  searchStreamImpl = undefined;
   startSessionImpl = null;
   startSessionCalls = 0;
   startSessionArgs = [];
@@ -1979,6 +1988,50 @@ test('the default group renders as a system topic row', async () => {
   const mark = row.querySelector('.dts-dash');
   assert.ok(mark, 'and carries the no-marker dash');
   assert.equal(mark.textContent, '-', 'which is the literal - symbol');
+});
+
+test('workspace editing delegates by id and follows the host environment even before the list updates', async () => {
+  responseOverrides[`${API}/state`] = stateResult;
+  const edits = [];
+  editProjectImpl = (id) => edits.push(id);
+  const workspace = workspaceSource.getSnapshot();
+  workspaceSource.set({ ...workspace, items: [{ ...workspace.items[0], defaultEnvironmentId: 'env_1' }] });
+  const folders = (...paths) => [{ environmentId: 'env_1', resources: paths.map((path) => ({ kind: 'dir', path })) }];
+  environmentSource = makeSource(folders('D:/work/one', 'D:/shared'));
+  await mount();
+  const title = () => find('.dts-row--group .dts-row__title');
+  assert.equal(title().title, 'D:/work/one\nD:/shared');
+  await act(async () => find('.dts-row--group .dts-row__actions button').click());
+  const edit = findAnywhere('.dts-pop--menu .dts-menu__item', '编辑工作区');
+  assert.ok(edit);
+  assert.equal(findAnywhere('.dts-pop--menu .dts-menu__item', '重命名'), undefined);
+  await act(async () => edit.click());
+  assert.deepEqual(edits, [WORKSPACE]);
+  assert.deepEqual(workspaceRenameCalls, []);
+  assert.equal(document.querySelector('.dts-pop--menu, .dts-dialog'), null);
+
+  await act(async () => environmentSource.set(folders('D:/work/one', 'D:/extra')));
+  assert.equal(title().title, 'D:/work/one\nD:/extra', 'a change to only a secondary directory refreshes the cached group');
+  await act(async () => environmentSource.set(folders('D:/extra', 'D:/work/one')));
+  assert.equal(title().title, 'D:/extra\nD:/work/one');
+  await act(async () => find('.dts-header button[aria-label="当前工作区"]').click());
+  const path = findAnywhere('.dts-workspace__path');
+  assert.equal(path.title, title().title);
+  assert.equal(path.textContent, '2 个目录 · D:/extra');
+  assert.equal(container.querySelectorAll('.dts-row--session').length, 3);
+});
+
+test('a denied workspace/rename hides the editor without falling back to a local rename', async () => {
+  responseOverrides[`${API}/state`] = stateResult;
+  editProjectImpl = () => assert.fail('editor must not be opened');
+  remoteAccessImpl = {
+    source: (kind, id, action) => makeSource(!(kind === 'workspace' && id === WORKSPACE && action === 'workspace/rename')),
+  };
+  await mount();
+  await act(async () => find('.dts-row--group .dts-row__actions button').click());
+  const menu = findAnywhere('.dts-pop--menu');
+  assert.ok(menu);
+  assert.doesNotMatch(menu.textContent, /编辑工作区|重命名/);
 });
 
 test('the workspace menu keeps the native rename and delete commands', async () => {
@@ -5320,6 +5373,129 @@ test('the composer popover closes when its seat disappears', async () => {
   await tick(1300);
   assert.equal(document.querySelector('.dts-pop--composer'), null, 'the popover does not outlive its seat');
 });
+
+const searchDone = { type: 'done', available: true, complete: true, hasMore: false };
+function searchBatch(sessionId, snippet, highlights = []) {
+  return { type: 'matches', items: [{ sessionId, field: 'prompt', snippet, highlights }] };
+}
+
+async function mountSearch(query, stream, prefs = {}) {
+  responseOverrides[`${API}/state`] = stateResult;
+  searchStreamImpl = stream;
+  window.localStorage.setItem(PREFS_KEY, JSON.stringify({ searchOpen: true, search: query, ...prefs }));
+  await mount();
+}
+
+test('full-text search streams marked excerpts into existing rows, respects archives and clears on close', async () => {
+  const runs = [];
+  const gate = Promise.withResolvers();
+  workspaceSource.set({ ...workspaceSource.getSnapshot(), archivedSessionIds: ['ses_2'] });
+  await mountSearch(' 会话 0 ', async function* (request, signal) {
+    runs.push({ request, signal });
+    yield searchBatch('ses_0', '标题和正文都匹配');
+    await gate.promise;
+    yield searchBatch('ses_1', '🚀 会话 0 <img> 对话', [{ start: 3, end: 7 }, { start: 1, end: 4 }, { start: 9, end: 999 }]);
+    if (request.archived === 'include') yield searchBatch('ses_2', '归档内容');
+    yield searchDone;
+  });
+  assert.deepEqual(runs[0].request, { query: '会话 0', archived: 'exclude', expanded: true });
+  assert.equal(find('.dts-row__snippet').textContent, '标题和正文都匹配', 'the first batch renders before done');
+  assert.ok(find('.dts-search-feedback', '正在搜索'));
+  await act(async () => gate.resolve());
+  assert.equal(container.querySelectorAll('.dts-row--session').length, 2, 'title and content hits for one id count once');
+  const snippet = find('.dts-row__snippet', '🚀');
+  assert.equal(snippet.textContent, '🚀 会话 0 <img> 对话');
+  assert.equal(snippet.querySelector('mark').textContent, '会话 0');
+  assert.equal(snippet.querySelector('img'), null);
+  assert.equal(find('.dts-search-feedback'), undefined);
+  await pickHeaderMenuItem('显示已归档');
+  assert.equal(runs[0].signal.aborted, true);
+  assert.equal(runs[1].request.archived, 'include');
+  assert.ok(find('.dts-row--session.is-archived', '归档内容'));
+  assert.ok(!window.localStorage.getItem(PREFS_KEY).includes('归档内容'));
+  await act(async () => find('.dts-header__search button').click());
+  assert.equal(runs[1].signal.aborted, true);
+  assert.equal(find('.dts-row__snippet'), undefined);
+  assert.equal(runs.length, 2);
+});
+
+test('a late full-text batch cannot replace the new query and an interrupted stream keeps its hits', async () => {
+  const gate = Promise.withResolvers();
+  const runs = [];
+  await mountSearch('Old', async function* ({ query }, signal) {
+    runs.push({ query, signal });
+    if (query === 'Old') {
+      yield searchBatch('ses_0', 'Old result');
+      await gate.promise;
+      yield searchBatch('ses_1', 'Old late result');
+      yield searchDone;
+    } else {
+      yield searchBatch('ses_2', 'Current result');
+    }
+  });
+  const input = find('.dts-header__search input');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, 'Current');
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+  });
+  await tick(220);
+  assert.deepEqual(runs.map((run) => run.query), ['Old', 'Current']);
+  assert.equal(runs[0].signal.aborted, true);
+  await act(async () => gate.resolve());
+  assert.equal(find('.dts-row__snippet').textContent, 'Current result');
+  assert.equal(container.querySelectorAll('.dts-row--session').length, 1);
+  assert.ok(find('.dts-search-feedback', '部分会话'));
+});
+
+test('a later search page can match a filtered topic when the first page is out of scope', async () => {
+  const requests = [];
+  await mountSearch('Needle', async function* (request) {
+    requests.push(request);
+    if (!request.seen) {
+      yield searchBatch('ses_1', 'Needle outside');
+      yield { ...searchDone, hasMore: true };
+    } else {
+      yield searchBatch('ses_0', 'Needle inside');
+      yield searchDone;
+    }
+  }, { topicFilter: TOPIC, topicFilterWorkspace: WORKSPACE });
+  assert.equal(find('.dts-row--session'), undefined);
+  await act(async () => find('.dts-search-feedback button').click());
+  assert.deepEqual(requests[1], { ...requests[0], seen: ['ses_1'], continuation: true });
+  assert.equal(find('.dts-row__snippet').textContent, 'Needle inside');
+  assert.equal(find('.dts-search-feedback'), undefined);
+});
+
+test('an indexing search refreshes with continuation and stops when complete', async () => {
+  const requests = [];
+  await mountSearch('new content', async function* (request) {
+    requests.push(request);
+    if (!request.continuation) yield { ...searchDone, complete: false, progress: { state: 'indexing' } };
+    else {
+      yield searchBatch('ses_1', 'new content');
+      yield searchDone;
+    }
+  });
+  assert.ok(find('.dts-search-feedback', '建立索引'));
+  assert.equal(find('.dts-empty'), undefined);
+  await tick(2100);
+  assert.deepEqual(requests[1], { ...requests[0], continuation: true });
+  assert.equal(find('.dts-row__snippet').textContent, 'new content');
+  assert.equal(find('.dts-search-feedback'), undefined);
+});
+
+for (const [label, stream, expected] of [
+  ['legacy host', undefined, '全文搜索不可用'],
+  ['disabled index', async function* () { yield { ...searchDone, available: false }; }, '全文搜索不可用'],
+  ['remote failure', async function* () { throw new Error('failed'); }, '全文搜索失败'],
+]) {
+  test(`local matches survive full-text search fallback on ${label}`, async () => {
+    await mountSearch('会话 0', stream);
+    assert.equal(container.querySelectorAll('.dts-row--session').length, 1);
+    assert.ok(find('.dts-row--session', '会话 0'));
+    assert.ok(find('.dts-search-feedback', expected));
+  });
+}
 
 test('search commits once after a pause instead of on every keystroke', async () => {
   responseOverrides[`${API}/state`] = stateResult;

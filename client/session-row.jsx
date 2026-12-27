@@ -25,6 +25,25 @@ function highlight(title, query) {
   );
 }
 
+/** Host spans are UTF-16 offsets into plain text. Keep the first hit in view in narrow sidebars. */
+function SearchSnippet({ hit }) {
+  const { snippet, highlights = [] } = hit;
+  const parts = [];
+  let cursor = 0;
+  for (const { start, end } of highlights) {
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < cursor || end <= start || end > snippet.length) continue;
+    if (!cursor && start > 14) {
+      cursor = start - 14;
+      if (/[\uDC00-\uDFFF]/.test(snippet[cursor])) cursor -= 1;
+      parts.push('…');
+    }
+    parts.push(snippet.slice(cursor, start));
+    parts.push(<mark className="dts-mark" key={start}>{snippet.slice(start, end)}</mark>);
+    cursor = end;
+  }
+  return <span className="dts-row__snippet">{parts}{snippet.slice(cursor)}</span>;
+}
+
 export const SessionRow = React.memo(function SessionRow({
   row,
   scheduleCount = 0,
@@ -76,6 +95,7 @@ export const SessionRow = React.memo(function SessionRow({
   // Native order: a pending interaction replaces the timestamp with its compact label;
   // archived and provisional rows never carry a live status marker.
   const trailing = row.pendingKind ? pendingStatusLabel(row.pendingKind, true) : null;
+  const hasSnippet = row.searchHit?.field !== 'title' && Boolean(row.searchHit?.snippet);
   // Pending rows expose the compact label as real text; the other states are dot/spinner
   // only, so give assistive tech the same status the native row announces.
   const silentStatusLabel = !row.pendingKind && row.status
@@ -90,6 +110,7 @@ export const SessionRow = React.memo(function SessionRow({
       className={cx(
         'dts-row',
         'dts-row--session',
+        hasSnippet && 'has-snippet',
         row.isCurrent && 'is-current',
         row.archived && 'is-archived',
         row.running && 'is-running',
@@ -261,6 +282,7 @@ export const SessionRow = React.memo(function SessionRow({
           </span>
         </span>
       )}
+      {hasSnippet ? <SearchSnippet hit={row.searchHit} /> : null}
     </div>
   );
 });

@@ -10,7 +10,8 @@ English | [简体中文](./README.md)
 With it, sessions scattered across workspaces can be filed the way you actually think about them:
 
 - **Topic groups** — one tree per workspace, with emoji-marked "group" folders holding sessions, plus a system default group and an Archived bucket;
-- **Filter and search** — a workspace dropdown, in-panel local search, and "only this group";
+- **Edit workspace** opens the native DSH dialog to rename a workspace, manage multiple folders and set the main folder.
+- **Session search** matches titles, content, workspace folders and groups. Filter by workspace, group or archive status.
 - **Bulk actions** — archive / unarchive / move to group / permanent delete, carried by a single row of native icon buttons in the header while selection mode is on;
 - **Safe deletion** — DSH has no host-side delete command, so the plugin implements one, and the rule is "refuse rather than risk it" (see [Deletion safety boundaries](#deletion-safety-boundaries));
 - **Side conversations filed with their group** — with `dsh-better-sidebar` (or `dsh-sidechain`) installed, saving a side conversation as a main conversation files the new session into the same group as the conversation it came from (see [Side conversations](#side-conversations-with-dsh-better-sidebar--dsh-sidechain));
@@ -157,6 +158,20 @@ Expect `200`, with `ok: true` and your group data under `result.workspaces`.
 > The route only accepts loopback + same-origin requests. A `403` from another machine is the guard working, not a fault.
 
 ## Usage
+
+### Edit a workspace and its folders
+
+On DSH `0.4.0-rc.1`, choose **Edit workspace…** from the workspace row’s `⋯` menu. The plugin calls `uiWorkspace.editProject(workspaceId)` to open the native dialog. Rename the workspace, add or remove folders, or choose a different main folder. DSH handles the picker, permissions and saving. Older hosts without the editor keep the Rename command.
+
+The workspace dropdown shows the main folder and a folder count for workspaces with multiple folders. Hover over the workspace name or the path in the dropdown to see all folders. New sessions start in the main folder, which is also where Show in folder opens. The host’s workspace membership determines which sessions appear in each workspace, even when folders overlap.
+
+### Search session content
+
+Click the magnifying glass in the header and enter a query. The panel matches titles, workspace names, all folder paths and group names locally while querying the DSH session index through `sessions.searchStream`. Content matches show a highlighted excerpt below the title. Click a result to open the session. Results keep their group and order, with one row per session.
+
+Workspace and group filters also apply to content matches. To include archived sessions, turn on **Show archived** in the header’s `⋯` menu. If there are fewer than 100 results in scope and the host has another page, click **Search more sessions**. Results refresh automatically while indexing. Changing the query, closing search or collapsing the sidebar cancels the previous request.
+
+The plugin saves the query in local preferences and keeps excerpts in memory only. If the host lacks the streaming API or an index, the panel shows the available search scope and retains local matches.
 
 ### Groups
 
@@ -367,7 +382,7 @@ The `github:...#v0.2.4` install path only works once a tag exists; the two are i
 ## Known limits
 
 - The **workspace** order is stored in local preferences only, so it is not shared across windows (group order is);
-- The official Workspace header's search/sort buttons are covered; the panel provides its own local search (local matching, not the remote `sessions.search`);
+- Search shows up to 100 sessions within the active filters. Content coverage depends on the host index and your access permissions. A result opens the session without jumping to an individual message.
 - The session row menu is drawn by the plugin (it cannot borrow the official entry, see above), but order, wording, icons and shortcut hints match the original item by item; hints come from the host's current default bindings, so rebinding them in settings leaves the hint text stale (the action itself still goes through official commands);
 - The group row's ＋ "new session" relies on the host marking new sessions as `blank`; if a future version stops doing that it degrades to "not auto-filed" (still movable), never to modifying existing sessions;
 - Permanent deletion depends on host-internal service names (`sessions`/`agents`/`workspaceRegistry`/`storageDomain` with `session_projcache` and `workspace`), which need re-checking on every DSH major version; if a cleanup service is missing the log is still deleted and failures are recorded in the result;

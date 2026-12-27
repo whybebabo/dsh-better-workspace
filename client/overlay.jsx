@@ -20,6 +20,7 @@ import { api } from './api.js';
 import { appLabel, FILE_MANAGER_APPS, nameableApps, OPEN_IN_APP_ROUTES } from './open-in-app.js';
 import { Header } from './header.jsx';
 import { TopicTree } from './topic-tree.jsx';
+import { useSessionSearch } from './session-search.js';
 import { projectSelection, sectionKey, sectionScope, workspaceScope } from './tree-view.js';
 import { BatchBar } from './batch-bar.jsx';
 import { CreateTopicDialog, EditTopicDialog, DeleteTopicDialog, MoveToTopicDialog, RenameSessionDialog, RenameWorkspaceDialog, DeleteWorkspaceDialog } from './dialogs.jsx';
@@ -267,6 +268,7 @@ export function OverlayPanel({ actions, schedules }) {
    * `the collapsed rail routes its new session and search through the panel`).
    */
   const workspaceSnapshot = useSnapshot(actions.workspaceStore);
+  const environments = useSnapshot(actions.environmentStore, onScreen);
   const scheduleSnapshot = useSnapshot(schedules, onScreen);
   const schedulesById = scheduleSnapshot?.bySession ?? null;
 
@@ -578,7 +580,7 @@ export function OverlayPanel({ actions, schedules }) {
    * cost a path index plus a walk over every workspace's sessions, and a hidden panel rendered
    * no header to read them.
    */
-  const workspaceList = React.useMemo(() => buildWorkspaceList({ items }), [items]);
+  const workspaceList = React.useMemo(() => buildWorkspaceList({ items, environments }), [items, environments]);
   // Use the whole session snapshot as the invalidation boundary: a host can publish a new
   // wrapper with a reused byId. Status, preferences and the minute clock do not change membership.
   const sessionIds = React.useMemo(() => Object.keys(list.byId ?? {}), [list]);
@@ -592,11 +594,12 @@ export function OverlayPanel({ actions, schedules }) {
   );
   // Selection and reveal are applied to the finished tree. Only the effective search and
   // preferences that affect the projection should invalidate it.
-  const query = prefs.searchOpen ? prefs.search.trim().toLowerCase() : '';
+  const query = prefs.searchOpen ? prefs.search.trim() : '';
   const {
     workspaceFilter, topicFilter, topicFilterWorkspace, showArchived,
     collapsedWorkspaces, collapsedTopics, workspaceOrder, sessionOrder,
   } = prefs;
+  const search = useSessionSearch(actions, treeEnabled ? query : '', showArchived, archivedIds);
   // Only the status table and clock can change without affecting membership or order.
   // Replacing this projection also releases its member index when the panel hides.
   const projectTree = React.useMemo(
@@ -604,6 +607,7 @@ export function OverlayPanel({ actions, schedules }) {
       treeEnabled
         ? createTreeProjection({
           items,
+          environments,
           list,
           sessionIndex,
           archivedIds,
@@ -615,11 +619,12 @@ export function OverlayPanel({ actions, schedules }) {
             collapsedWorkspaces, collapsedTopics, workspaceOrder, sessionOrder,
           },
           query,
+          searchHits: search.hits,
         })
         : null,
     [
-      treeEnabled, items, list, sessionIndex, archivedIds, pinnedIds, state.workspaces, store, language,
-      query, workspaceFilter, topicFilter, topicFilterWorkspace, showArchived, collapsedWorkspaces, collapsedTopics, workspaceOrder, sessionOrder,
+      treeEnabled, items, environments, list, sessionIndex, archivedIds, pinnedIds, state.workspaces, store, language,
+      query, search.hits, workspaceFilter, topicFilter, topicFilterWorkspace, showArchived, collapsedWorkspaces, collapsedTopics, workspaceOrder, sessionOrder,
     ],
   );
   const tree = React.useMemo(
@@ -2015,6 +2020,7 @@ export function OverlayPanel({ actions, schedules }) {
   };
 
   const workspaceMenu = (group) => {
+    const nativeEditor = actions.hasWorkspaceEditor;
     const items = [
       <MenuItem key="only" icon={<Icon name="folder" />} onSelect={() => { setMenu(null); pickWorkspace(group.workspaceId); }}>
         {t('chip.workspace', { name: group.title })}
@@ -2038,12 +2044,20 @@ export function OverlayPanel({ actions, schedules }) {
         {t('action.addTopic')}
       </MenuItem>,
       <div key="sep" className="dts-menu__sep" role="separator" />,
-      <MenuItem
-        key="rename"
+      actions.canEditWorkspace(group.workspaceId) && <MenuItem
+        key="edit"
         icon={<Icon name="edit" />}
-        onSelect={() => { setMenu(null); setDialog({ type: 'renameWorkspace', group }); }}
+        onSelect={async () => {
+          setMenu(null);
+          if (!nativeEditor) return setDialog({ type: 'renameWorkspace', group });
+          try {
+            await actions.editWorkspace(group.workspaceId);
+          } catch (error) {
+            flash(error?.message ?? String(error), 'bad');
+          }
+        }}
       >
-        {t('action.rename')}
+        {t(nativeEditor ? 'workspace.edit' : 'action.rename')}
       </MenuItem>,
     ];
     // Stock order: rename, show in folder, then the destructive command behind a separator.
@@ -2083,6 +2097,7 @@ export function OverlayPanel({ actions, schedules }) {
     const plan = locateSessionPlan({
       tree,
       items,
+      environments,
       list,
       sessionIndex,
       statuses: sessionStatuses,
@@ -2726,6 +2741,7 @@ export function OverlayPanel({ actions, schedules }) {
         <div className="dts-scroll" ref={scrollRef}>
           <TopicTree
             tree={tree}
+            search={search}
             language={language}
             selectMode={prefs.selectMode}
             revealedBuckets={revealedBuckets}

@@ -252,6 +252,66 @@ test('search matches title, workspace and topic names and caps results', () => {
   assert.equal(capped.groups.flatMap(flatten).length, 100);
 });
 
+test('all environment folders are searchable without changing shared-directory ownership', () => {
+  const base = fixture();
+  base.items = base.items.map((item, i) => ({ ...item, defaultEnvironmentId: `env_${i}` }));
+  const environments = [
+    { environmentId: 'env_1', resources: [{ kind: 'dir', path: 'D:/work/beta' }] },
+    { environmentId: 'env_0', resources: [{ kind: 'dir', path: 'D:/work/beta' }, { kind: 'dir', path: 'D:/extra-root' }] },
+  ];
+  base.list.byId.stray = { id: 'stray', cwd: 'D:/extra-root' };
+  const input = { ...base, environments, query: 'EXTRA-root', prefs: { workspaceFilter: WS_B } };
+  const options = buildWorkspaceOptions(input);
+  assert.deepEqual(options.map((w) => [w.path, w.visibleCount]), [['D:/work/beta', 3], ['D:/work/beta', 1]]);
+  assert.equal(options[0].directoryCount, 2);
+  const tree = buildTree(input);
+  assert.equal(tree.groups.length, 0);
+  const plan = locateSessionPlan({ ...input, tree });
+  assert.equal(plan.hiddenFilter, true);
+  assert.equal(plan.hiddenSearch, false);
+  const results = buildTree({ ...input, prefs: {} });
+  assert.deepEqual(results.groups.map((group) => group.workspaceId), [WS_A]);
+  assert.deepEqual(results.groups.flatMap(flatten).sort(), ['ses_1', 'ses_2', 'ses_3']);
+});
+
+test('content hits respect the session list, hidden children, topic filters, archives and ungrouped sessions', () => {
+  const base = fixture({
+    topics: { [WS_A]: [{ id: 'design', name: 'Design' }] },
+    assignments: { [WS_A]: { ses_1: 'design', ses_arch: 'design' } },
+  });
+  base.list.byId.stray = { id: 'stray', cwd: '/elsewhere' };
+  const ids = ['ses_1', 'ses_2', 'ses_arch', 'ses_sub', 'ses_side', 'ses_blank', 'ses_9', 'missing', 'stray'];
+  const searchHits = new Map(ids.map((sessionId) => [sessionId, { sessionId, snippet: 'body' }]));
+  const input = { ...base, query: 'body', searchHits };
+  const live = buildTree(input);
+  assert.deepEqual(live.groups.flatMap(flatten), ['ses_2', 'ses_1', 'ses_9', 'stray']);
+  assert.equal(live.groups.at(-1).virtual, true);
+  const filtered = buildTree({ ...input, prefs: { topicFilter: 'design', showArchived: true } });
+  assert.deepEqual(filtered.groups.flatMap(flatten), ['ses_1', 'ses_arch']);
+  const prefs = { workspaceFilter: WS_B };
+  const plan = locateSessionPlan({ ...input, prefs, tree: buildTree({ ...input, prefs }) });
+  assert.equal(plan.hiddenSearch, false, 'locate preserves an actual content match');
+  assert.equal(plan.hiddenFilter, true);
+});
+
+test('index titles fill missing titles and excerpt changes invalidate only the affected cached row', () => {
+  const base = fixture();
+  const hit = { title: 'Indexed name', snippet: 'body text' };
+  const input = { ...base, query: 'body', searchHits: new Map([['ses_2', hit]]) };
+  const project = createTreeProjection(input);
+  const row = (tree) => tree.groups[0].sections[0].rows[0];
+  assert.equal(row(project({ statuses: new Map(), now: 1000 })).title, 'Indexed name');
+  const refreshed = project({ statuses: new Map([['ses_2', { running: true }]]), now: 120000 });
+  assert.equal(row(refreshed).searchHit, hit);
+  const newer = { ...hit, snippet: 'body changed' };
+  const replacement = buildTree({ ...input, searchHits: new Map([['ses_2', newer]]) });
+  assert.equal(row(replacement).searchHit, newer);
+  assert.equal(row(refreshed).searchHit, hit);
+  const restored = buildTree({ ...base, query: 'API' });
+  assert.equal(row(restored).searchHit, undefined);
+  assert.equal(row(restored).title, 'API 排查');
+});
+
 test('search rejects nonmatches before building rows in real and virtual buckets', () => {
   const base = fixture();
   base.list.byId.stray = { id: 'stray', title: 'Outside', cwd: '/other' };

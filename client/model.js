@@ -97,16 +97,24 @@ function toSet(value) {
   return new Set(Array.isArray(value) ? value : []);
 }
 
-function normalizeWorkspaces(items) {
-  return (items ?? []).map((item) => ({
-    workspaceId: item.workspaceId,
-    ...(item.defaultEnvironmentId != null ? { defaultEnvironmentId: item.defaultEnvironmentId } : {}),
-    path: item.path ?? '',
-    title: item.title || basename(item.path || '') || item.workspaceId,
-    sessionIds: item.sessionIds ?? [],
-    updatedAt: item.updatedAt ?? 0,
-    createdAt: item.createdAt ?? 0,
-  }));
+function normalizeWorkspaces(items, environments) {
+  // Join by id only. A directory can occur in several environments and never
+  // establishes membership. The environment feed can precede WorkspaceView.path.
+  const resources = new Map((environments ?? []).map((env) => [env.environmentId, env.resources]));
+  return (items ?? []).map((item) => {
+    const directories = resources.get(item.defaultEnvironmentId)?.filter((r) => r.kind === 'dir').map((r) => r.path);
+    const path = directories?.[0] ?? item.path ?? '';
+    return {
+      workspaceId: item.workspaceId,
+      ...(item.defaultEnvironmentId != null ? { defaultEnvironmentId: item.defaultEnvironmentId } : {}),
+      path,
+      ...(directories?.length > 1 ? { directoryList: directories.join('\n'), directoryCount: directories.length } : {}),
+      title: item.title || basename(path) || item.workspaceId,
+      sessionIds: item.sessionIds ?? [],
+      updatedAt: item.updatedAt ?? 0,
+      createdAt: item.createdAt ?? 0,
+    };
+  });
 }
 
 export function basename(path) {
@@ -290,11 +298,13 @@ export function sideThreadOwner({ id, byId }) {
 // constructing and joining a fingerprint on a hit costs almost as much as a miss.
 const rowCache = new Map();
 
-function sessionTitle(session) {
-  return String(session.blank ? t('session.blank') : session.displayTitle || session.title || session.id || '');
+function sessionTitle(session, searchHit) {
+  // Before the list has a stored title, displayTitle can be just the project directory.
+  const title = searchHit?.title && !session.title ? searchHit.title : session.displayTitle || session.title;
+  return String(session.blank ? t('session.blank') : title || session.id || '');
 }
 
-function makeRow(session, { title, current, archived, pinned, workspaceId, workspaceTitle, topicId, topicName, topicEmoji, statuses, now }) {
+function makeRow(session, { title, searchHit, current, archived, pinned, workspaceId, workspaceTitle, topicId, topicName, topicEmoji, statuses, now }) {
   const { id } = session;
   const blank = Boolean(session.blank);
   const updatedAt = session.updatedAt ?? 0;
@@ -313,7 +323,7 @@ function makeRow(session, { title, current, archived, pinned, workspaceId, works
     : formatRelative(updatedAt, now);
 
   // The status marker is fully determined by the three status fields below.
-  if (previous && previous.title === title && previous.updatedAt === updatedAt && previous.timeLabel === timeLabel
+  if (previous && previous.title === title && previous.searchHit === searchHit && previous.updatedAt === updatedAt && previous.timeLabel === timeLabel
     && previous.running === running && previous.completed === completed && previous.pendingKind === pendingKind
     && previous.isCurrent === isCurrent && previous.archived === isArchived && previous.pinned === isPinned
     && previous.workspaceId === workspaceId && previous.workspaceTitle === workspaceTitle
@@ -327,6 +337,7 @@ function makeRow(session, { title, current, archived, pinned, workspaceId, works
 
   const row = {
     id, title, updatedAt, timeLabel, running, completed, pendingKind,
+    ...(searchHit ? { searchHit } : {}),
     status: pendingKind ? 'warning' : running ? 'ongoing' : completed ? 'done' : null,
     blank, isCurrent, archived: isArchived, pinned: isPinned,
     workspaceId, workspaceTitle, topicId, topicName, topicEmoji,
@@ -607,7 +618,7 @@ export function moveWithin(ids, dragId, targetId, position) {
  * does mean "nothing the component reads has changed".
  */
 const SECTION_SCALARS = ['kind', 'id', 'name', 'emoji', 'system', 'bare', 'status', 'statusKind', 'collapsed', 'total'];
-const GROUP_SCALARS = ['workspaceId', 'title', 'path', 'status', 'statusKind', 'liveCount', 'archivedCount', 'topicCount', 'collapsed', 'isSelectedWorkspaceFilter', 'virtual'];
+const GROUP_SCALARS = ['workspaceId', 'title', 'path', 'directoryList', 'status', 'statusKind', 'liveCount', 'archivedCount', 'topicCount', 'collapsed', 'isSelectedWorkspaceFilter', 'virtual'];
 
 function fingerprintOf(value, keys) {
   let out = '';
@@ -721,12 +732,12 @@ export function createSessionIndex({ workspaces = [], list, ids = Object.keys(li
  * answer "would the query in force hide this row?" without a second, drifting copy of the rule.
  *
  * @param {string} title - the displayed session title
- * @param {{title?: string, path?: string}} workspace - the owning group
+ * @param {{title?: string, path?: string, directoryList?: string}} workspace - the owning group
  * @param {string|null} topicName - localized group label
  * @returns {string} lower-cased haystack
  */
 function searchHaystack(title, workspace, topicName) {
-  return `${title} ${workspace.title} ${workspace.path ?? ''} ${topicName ?? ''}`.toLowerCase();
+  return `${title} ${workspace.title} ${workspace.directoryList ?? workspace.path ?? ''} ${topicName ?? ''}`.toLowerCase();
 }
 
 /**
@@ -738,11 +749,12 @@ function searchHaystack(title, workspace, topicName) {
  * @param {Set|Array} input.pinnedIds
  * @param {object} input.store - panel store (topics/assignments lookups)
  * @param {object} input.prefs - {workspaceFilter, topicFilter, showArchived, collapsedWorkspaces, collapsedTopics}
- * @param {string} input.query - local search text
+ * @param {string} input.query - search text
+ * @param {Map} [input.searchHits] - current host search results by session id
  * @param {string[][]} [members] - optional output of ordered member ids per emitted group
  */
-export function buildTree({ items, list, sessionIndex, statuses, archivedIds, pinnedIds, topicsOf, assignmentsOf, prefs, query, now }, members = null) {
-  const workspaces = orderBy(normalizeWorkspaces(items), prefs?.workspaceOrder ?? [], (entry) => entry.workspaceId);
+export function buildTree({ items, environments, list, sessionIndex, statuses, archivedIds, pinnedIds, topicsOf, assignmentsOf, prefs, query, searchHits, now }, members = null) {
+  const workspaces = orderBy(normalizeWorkspaces(items, environments), prefs?.workspaceOrder ?? [], (entry) => entry.workspaceId);
   const archived = toSet(archivedIds);
   const pinned = toSet(pinnedIds);
   // `pinnedSessionIds` is ordered most-recently-pinned first; that order is the tie-break
@@ -779,8 +791,8 @@ export function buildTree({ items, list, sessionIndex, statuses, archivedIds, pi
   let truncated = false;
   // Check the localized labels before formatting times, reading statuses and caching rows.
   // Only an actual extra match proves the result was truncated.
-  const matches = (title, workspace, topicName) => {
-    if (!searchHaystack(title, workspace, topicName).includes(search)) return false;
+  const matches = (title, workspace, topicName, searchHit) => {
+    if (!searchHit && !searchHaystack(title, workspace, topicName).includes(search)) return false;
     if (matched >= SEARCH_RESULT_LIMIT) {
       truncated = true;
       return false;
@@ -836,14 +848,16 @@ export function buildTree({ items, list, sessionIndex, statuses, archivedIds, pi
       // A topic filter means "only this folder" — archived rows stay only when they belong
       // to that topic, so the bucket never shows unrelated history.
       if (topicFilter && topic?.id !== topicFilter) continue;
-      const title = sessionTitle(session);
+      const searchHit = search ? searchHits?.get(id) : undefined;
+      const title = sessionTitle(session, searchHit);
       const topicName = topic ? topicLabel(topic) : null;
-      if (search && !matches(title, workspace, topicName)) {
+      if (search && !matches(title, workspace, topicName, searchHit)) {
         if (truncated) break;
         continue;
       }
       rows.push(makeRow(session, {
         title,
+        searchHit,
         current,
         archived,
         pinned,
@@ -919,6 +933,7 @@ export function buildTree({ items, list, sessionIndex, statuses, archivedIds, pi
       workspaceId: workspace.workspaceId,
       title: workspace.title,
       path: workspace.path,
+      directoryList: workspace.directoryList,
       sections,
       status: workspaceStatus.state,
       statusKind: workspaceStatus.kind,
@@ -952,10 +967,12 @@ export function buildTree({ items, list, sessionIndex, statuses, archivedIds, pi
         if (!session) continue;
         if (isHiddenChild(session)) continue;
         if (session.blank && id !== current) continue;
-        const title = sessionTitle(session);
-        if (search && !matches(title, ungrouped, defaultName)) continue;
+        const searchHit = search ? searchHits?.get(id) : undefined;
+        const title = sessionTitle(session, searchHit);
+        if (search && !matches(title, ungrouped, defaultName, searchHit)) continue;
         const row = makeRow(session, {
           title,
+          searchHit,
           current,
           archived,
           pinned,
@@ -1052,7 +1069,7 @@ export function buildTree({ items, list, sessionIndex, statuses, archivedIds, pi
   pruneCache(sectionCache, liveSectionKeys);
   pruneCache(rowCache, liveRowIds);
 
-  return { groups, search, truncated, matched, currentSessionId: current, currentWorkspaceId: highlightedWorkspaceId };
+  return { groups, search, searchHits, truncated, matched, currentSessionId: current, currentWorkspaceId: highlightedWorkspaceId };
 }
 
 // Usually one owner. A recorded workspace and a cwd match (or two matching paths)
@@ -1249,7 +1266,7 @@ function findSessionRow(groups, id) {
  *   needsReveal?: boolean, hiddenSearch?: boolean, hiddenFilter?: boolean,
  *   hiddenArchived?: boolean, hiddenLimit?: boolean}}
  */
-export function locateSessionPlan({ tree, items, list, sessionIndex, statuses, archivedIds, pinnedIds, topicsOf, assignmentsOf, prefs, now, currentId = null }) {
+export function locateSessionPlan({ tree, items, environments, list, sessionIndex, statuses, archivedIds, pinnedIds, topicsOf, assignmentsOf, prefs, now, currentId = null }) {
   const sessionId = currentId ?? tree?.currentSessionId ?? sessionIndex?.currentSessionId ?? mainSessionId(list) ?? null;
   if (!sessionId) return { found: false, reason: 'no-current', sessionId: null };
   const session = list?.byId?.[sessionId];
@@ -1260,6 +1277,7 @@ export function locateSessionPlan({ tree, items, list, sessionIndex, statuses, a
 
   const wide = buildTree({
     items,
+    environments,
     list,
     sessionIndex,
     statuses,
@@ -1292,7 +1310,8 @@ export function locateSessionPlan({ tree, items, list, sessionIndex, statuses, a
   const topicFilter = prefs?.topicFilter ?? null;
   // Each reason is attributed on its own: clearing a filter that was not hiding the row (or
   // switching 已归档 on for an unarchived one) would rewrite a choice the user did make.
-  const matchesQuery = Boolean(query) && searchHaystack(where.row.title, where.group, where.row.topicName).includes(query);
+  const matchesQuery = Boolean(query) && (tree.searchHits?.has(sessionId)
+    || searchHaystack(where.row.title, where.group, where.row.topicName).includes(query));
   const hiddenSearch = hidden && Boolean(query) && !matchesQuery;
   // The tree scopes a topic filter to exactly one workspace (`topicOwner ?? workspaceFilter`), so
   // the attribution has to compare against that scope, not just the filter id: a document that
@@ -1338,8 +1357,8 @@ export function locateSessionPlan({ tree, items, list, sessionIndex, statuses, a
 }
 
 /** The workspace records the rail, composer chip and filter reconciler read, without counts. */
-export function buildWorkspaceList({ items }) {
-  return normalizeWorkspaces(items);
+export function buildWorkspaceList({ items, environments }) {
+  return normalizeWorkspaces(items, environments);
 }
 
 /**
@@ -1373,6 +1392,6 @@ export function withWorkspaceCounts({ workspaces, list, archivedIds, sessionInde
   });
 }
 
-export function buildWorkspaceOptions({ items, list, archivedIds }) {
-  return withWorkspaceCounts({ workspaces: buildWorkspaceList({ items }), list, archivedIds });
+export function buildWorkspaceOptions({ items, environments, list, archivedIds }) {
+  return withWorkspaceCounts({ workspaces: buildWorkspaceList({ items, environments }), list, archivedIds });
 }

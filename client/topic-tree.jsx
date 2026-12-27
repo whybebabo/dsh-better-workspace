@@ -11,7 +11,7 @@ import { cx, Icon, IconButton, Checkbox, IconCaret, IconFolderOpen, IconFolderCl
 import { SessionRow } from './session-row.jsx';
 import { beginDrag, currentDrag, endDrag, evaluateDrop, readDragPayload, writeDragPayload } from './dnd.js';
 import { RowMotion } from './row-motion.jsx';
-import { pendingStatusLabel, REVEAL_LIMIT } from './model.js';
+import { pendingStatusLabel, REVEAL_LIMIT, SEARCH_RESULT_LIMIT } from './model.js';
 import { createMotionKeys, sectionMotionKey } from './motion.js';
 import { sectionKey, sectionScheduleCounts, workspaceScope } from './tree-view.js';
 import { isComposing } from './keyboard.js';
@@ -176,7 +176,7 @@ const GroupHeader = React.memo(function GroupHeader({
           </>
         )}
       </span>
-      <span className="dts-row__title" title={group.path || group.title}>
+      <span className="dts-row__title" title={group.directoryList || group.path || group.title}>
         <span className="dts-row__text">{group.title}</span>
       </span>
       <span className="dts-row__aside">
@@ -555,6 +555,7 @@ const Section = React.memo(function Section({
 
 export const TopicTree = React.memo(function TopicTree({
   tree,
+  search,
   // Pass the locale through each memo boundary. Controls translated by t() can
   // change even when the model's title and time label stay identical.
   language,
@@ -638,11 +639,21 @@ export const TopicTree = React.memo(function TopicTree({
     && lastRealWorkspace
     && lastRealWorkspace.workspaceId !== focus.id;
 
+  const limited = tree.truncated || (search.more && tree.matched >= SEARCH_RESULT_LIMIT);
+  const feedback = tree.search && (search.status || (search.more && !limited)) ? (
+    <div className="dts-note dts-search-feedback" role="status">
+      {search.status ? <div>{t(`search.${search.status}`)}</div> : null}
+      {search.more && !limited ? (
+        <button type="button" className="dts-reveal" onClick={search.more}>{t('search.more')}</button>
+      ) : null}
+    </div>
+  ) : null;
   if (tree.groups.length === 0) {
+    if (search.status === 'pending' || search.status === 'indexing' || search.more) return feedback;
     return (
       <div className="dts-empty">
         {tree.search ? t('state.noMatch') : t('state.emptyTopic')}
-        {tree.truncated ? <span className="dts-note">{t('search.limit', { n: tree.matched })}</span> : null}
+        {feedback}
       </div>
     );
   }
@@ -654,7 +665,7 @@ export const TopicTree = React.memo(function TopicTree({
       multiselectable={selectMode}
       keys={motionKeys}
     >
-      {tree.truncated ? <div className="dts-note">{t('search.limit', { n: tree.matched })}</div> : null}
+      {limited ? <div className="dts-note">{t('search.limit', { n: tree.matched })}</div> : null}
       {tree.groups.map((group, groupIndex) => {
         // Outside batch mode a menu derives its scope only when invoked.
         const scope = selectMode ? workspaceScope(group, revealedBuckets) : null;
@@ -789,6 +800,7 @@ export const TopicTree = React.memo(function TopicTree({
           </React.Fragment>
         );
       })}
+      {feedback}
     </RowMotion>
   );
 });

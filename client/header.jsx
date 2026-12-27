@@ -209,7 +209,7 @@ export function Header({
 
       {prefs.searchOpen ? (
         <div className="dts-header__search">
-          <TextInput autoFocus value={searchDraft} placeholder={t('search.placeholder')} onChange={(value) => setSearchDraft(value)} />
+          <TextInput autoFocus maxLength={500} value={searchDraft} placeholder={t('search.placeholder')} onChange={(value) => setSearchDraft(value)} />
           <IconButton label={t('action.close')} onClick={() => onSetPrefs({ searchOpen: false, search: '' })}>
             <Icon name="close" size={14} />
           </IconButton>
@@ -248,8 +248,8 @@ export function Header({
                 icon={<Icon name="folder" />}
               >
                 <span className="dts-workspace__name">{option.title}</span>
-                <span className="dts-workspace__path" title={option.path}>
-                  {option.path}
+                <span className="dts-workspace__path" title={option.directoryList ?? option.path}>
+                  {option.directoryCount ? `${t('workspace.folders', { n: option.directoryCount })} · ` : ''}{option.path}
                 </span>
               </MenuItem>
             ))}

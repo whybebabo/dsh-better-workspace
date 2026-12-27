@@ -503,6 +503,38 @@ html[data-platform='darwin'] [data-dts-covered] {
   color: var(--dsw-alias-label-tertiary, #81858c);
 }
 
+.dts-row--session.has-snippet {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: 28px auto;
+  row-gap: 0;
+  padding-bottom: 6px;
+}
+
+.dts-tree--selecting .dts-row--session.has-snippet {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+.dts-row--session.has-snippet > .dts-row__status {
+  top: 14px;
+}
+
+.dts-row__snippet {
+  grid-column: 1 / -1;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-secondary, #61666b);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.dts-tree--selecting .dts-row__snippet {
+  grid-column-start: 2;
+}
+
 
 /* The open session. Stock marks `.selected` with the same `interactive-bg-hover` it uses for
    `:hover` — the row of the conversation you are reading is simply always tinted, and hovering
