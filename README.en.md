@@ -1,3 +1,6 @@
+> [!IMPORTANT]
+> **The npm account recovery appeal is pending, so new versions cannot be published to npm yet.** Download the [`.tgz` package](https://github.com/whybebabo/dsh-better-workspace/releases/download/v0.2.8/whybebabo-dsh-better-workspace-0.2.8.tgz) from [GitHub Release v0.2.8](https://github.com/whybebabo/dsh-better-workspace/releases/tag/v0.2.8).
+
 English | [简体中文](./README.md)
 
 # dsh-better-workspace
@@ -37,7 +40,15 @@ The plugin does not take over the rest of DSH: when the sidebar is collapsed to 
 Three host changes in 0.2.3 are already handled: the client runtime moved to React 19 (the plugin keeps borrowing the host's single React instance and never bundles a second copy); the session status table became its own service, `uiSession.sessionStatus` (read by name through `ctx.get`, because Cordis no longer allows reading it as a plain member of `uiSession`); and hidden children gained `origin: 'side'` for native side conversations (the panel and permanent delete both follow the host's hiding rule). 0.2.3 also put the host's own authorization fence in front of Web routes — a same-origin browser passes it automatically, the Desktop `connection.fetch` carrier is unaffected, and the plugin's loopback/same-origin check still runs inside its handlers as a second layer.
 - Git available locally (for the `github:` install path).
 
-### From npm (recommended)
+### Install from GitHub Releases
+
+Download [`whybebabo-dsh-better-workspace-0.2.8.tgz`](https://github.com/whybebabo/dsh-better-workspace/releases/download/v0.2.8/whybebabo-dsh-better-workspace-0.2.8.tgz) and run the following command from its directory. Leave the archive intact.
+
+```sh
+dsh plugin --profile web add ./whybebabo-dsh-better-workspace-0.2.8.tgz
+```
+
+### Older versions on npm
 
 ```bash
 dsh plugin --profile web add @whybebabo/dsh-better-workspace
@@ -64,10 +75,10 @@ dsh plugin --profile desktop add @whybebabo/dsh-better-workspace
 Install a tagged release straight from the repository, without npm:
 
 ```bash
-dsh plugin --profile web add github:whybebabo/dsh-better-workspace#v0.2.4
+dsh plugin --profile web add github:whybebabo/dsh-better-workspace#v0.2.8
 ```
 
-Replace `#v0.2.4` with the tag you want. This path also needs Git and pnpm, and still needs no clone.
+Replace `#v0.2.8` with the tag you want. This path also needs Git and pnpm, and still needs no clone.
 
 ### From source
 
@@ -113,10 +124,10 @@ Open the sidebar and click the ▾ next to the Workspace heading, or hover "Work
 
 ### Upgrading
 
-After a new release, re-run the install command:
+To upgrade to v0.2.8, run the install command from the download directory.
 
 ```bash
-dsh plugin --profile web add @whybebabo/dsh-better-workspace
+dsh plugin --profile web add ./whybebabo-dsh-better-workspace-0.2.8.tgz
 ```
 
 Then restart DSH. Source installs instead use:
