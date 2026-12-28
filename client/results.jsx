@@ -31,6 +31,11 @@ const DELETE_CODE_TEXT = {
   'detach-failed': 'delete.code.detachFailed',
   'delete-incomplete': 'delete.code.deleteIncomplete',
   'subagents-failed': 'delete.code.subagentsFailed',
+  'writer-held': 'delete.code.writerHeld',
+  'release-timeout': 'delete.code.releaseTimeout',
+  'delete-unsupported': 'delete.code.deleteUnsupported',
+  'host-delete-failed': 'delete.code.hostDeleteFailed',
+  'delete-unavailable': 'delete.code.deleteUnavailable',
 };
 
 function deleteDetail(code, fallback) {

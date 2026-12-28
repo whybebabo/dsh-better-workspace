@@ -256,6 +256,192 @@ test('a side thread can also be deleted on its own, without the subagent refusal
   assert.equal(await exists(fx.sessionDir('ses_owner')), true, 'the owner survives');
 });
 
+function writeOwnedError(id) {
+  return Object.assign(new Error(`session "${id}" is already owned by an active write handle`), {
+    name: 'SessionAlreadyOwnedError',
+  });
+}
+
+test('native deletion releases a live writer before retrying the host', async () => {
+  const fx = await fixture();
+  const dir = await makeSession(fx, 'ses_live');
+  const state = { writers: new Set(['ses_live']), attempts: 0, injected: 0 };
+  const entry = {
+    session: {},
+    detach() {
+      state.injected += 1;
+      // The host's `session/disposed` listener closes the JSONL writer fire-and-forget.
+      setTimeout(() => state.writers.delete('ses_live'), 25);
+    },
+  };
+  const ctx = ctxServices({
+    sessions: {
+      store: { get: (id) => (id === 'ses_live' && state.injected === 0 ? entry : undefined) },
+      flush: async () => true,
+    },
+    workspaceRegistry: {
+      deleteSession: async (id) => {
+        state.attempts += 1;
+        if (state.writers.has(id)) throw writeOwnedError(id);
+        await rm(dir, { recursive: true, force: true });
+        return [id];
+      },
+    },
+  });
+
+  const outcome = await executeDelete({ home: fx.home, ctx, sessionIds: ['ses_live'], confirm: true });
+  const item = outcome.items[0];
+  assert.equal(item.status, 'deleted', 'the retry succeeds once the writer is released');
+  assert.equal(state.attempts, 2, 'one refused attempt, one retry');
+  assert.equal(state.injected, 1, 'the live store entry is detached exactly once');
+  assert.match(item.notes.join('; '), /已释放 1 个活动会话的写入句柄/);
+  assert.equal(await exists(dir), false);
+});
+
+test('a session owned by another DSH process reports a localized writer-held code', async () => {
+  const fx = await fixture();
+  const dir = await makeSession(fx, 'ses_foreign');
+  let attempts = 0;
+  const ctx = ctxServices({
+    // Nothing is live in this process, so only another process can hold the kernel lock.
+    sessions: { store: { get: () => undefined }, flush: async () => true },
+    workspaceRegistry: {
+      deleteSession: async (id) => {
+        attempts += 1;
+        throw writeOwnedError(id);
+      },
+    },
+  });
+
+  const outcome = await executeDelete({ home: fx.home, ctx, sessionIds: ['ses_foreign'], confirm: true });
+  const item = outcome.items[0];
+  assert.equal(item.status, 'failed');
+  assert.equal(item.code, 'writer-held');
+  assert.match(item.error, /另一个 DSH 进程/);
+  assert.doesNotMatch(item.error, /active write handle/, 'the raw host text never reaches the dialog');
+  assert.equal(attempts, 1, 'retrying cannot free a lock another process holds');
+  assert.equal(await exists(dir), true, 'the artifact is kept');
+});
+
+test('a live child writer in the cascade is released before the retry', async () => {
+  const fx = await fixture();
+  const parent = await makeSession(fx, 'ses_parent_live');
+  const child = await makeSession(fx, 'ses_child_live', { origin: 'subagent', parentSession: 'ses_parent_live' });
+  const state = { writers: new Set(['ses_child_live']), attempts: 0, injected: 0 };
+  const entry = {
+    session: {},
+    detach() {
+      state.injected += 1;
+      setTimeout(() => state.writers.delete('ses_child_live'), 25);
+    },
+  };
+  const ctx = ctxServices({
+    sessions: {
+      store: { get: (id) => (id === 'ses_child_live' && state.injected === 0 ? entry : undefined) },
+      flush: async () => true,
+    },
+    workspaceRegistry: {
+      deleteSession: async (id) => {
+        state.attempts += 1;
+        if (state.writers.size > 0) throw writeOwnedError('ses_child_live');
+        await rm(parent, { recursive: true, force: true });
+        await rm(child, { recursive: true, force: true });
+        return [id, 'ses_child_live'];
+      },
+    },
+  });
+
+  const outcome = await executeDelete({ home: fx.home, ctx, sessionIds: ['ses_parent_live'], confirm: true });
+  const item = outcome.items[0];
+  assert.equal(item.status, 'deleted');
+  assert.equal(state.attempts, 2);
+  assert.equal(state.injected, 1, 'the parent has no live entry; only the child is detached');
+  assert.match(item.notes.join('; '), /已释放 1 个活动会话的写入句柄/);
+  assert.deepEqual(item.subagentsRemoved, ['ses_child_live']);
+});
+
+test('an announced but unmaterialized live child is released before the retry', async () => {
+  const fx = await fixture();
+  const parent = await makeSession(fx, 'ses_parent_ghost');
+  const state = { writers: new Set(['ses_ghost_child']), attempts: 0, injected: 0 };
+  const entry = {
+    session: {},
+    detach() {
+      state.injected += 1;
+      setTimeout(() => state.writers.delete('ses_ghost_child'), 25);
+    },
+  };
+  const ctx = ctxServices({
+    sessions: {
+      store: { get: (id) => (id === 'ses_ghost_child' && state.injected === 0 ? entry : undefined) },
+      // No stored artifact yet: only the live list knows this child exists.
+      list: () => [{ header: { id: 'ses_ghost_child', parentSession: 'ses_parent_ghost', origin: 'subagent' } }],
+      flush: async () => true,
+    },
+    workspaceRegistry: {
+      deleteSession: async (id) => {
+        state.attempts += 1;
+        if (state.writers.size > 0) throw writeOwnedError('ses_ghost_child');
+        await rm(parent, { recursive: true, force: true });
+        return [id, 'ses_ghost_child'];
+      },
+    },
+  });
+
+  const outcome = await executeDelete({ home: fx.home, ctx, sessionIds: ['ses_parent_ghost'], confirm: true });
+  const item = outcome.items[0];
+  assert.equal(item.status, 'deleted');
+  assert.equal(state.attempts, 2);
+  assert.equal(state.injected, 1);
+  assert.deepEqual(item.subagentsRemoved, ['ses_ghost_child']);
+});
+
+test('a cold session never touches the live store during native deletion', async () => {
+  const fx = await fixture();
+  const dir = await makeSession(fx, 'ses_cold');
+  let detaches = 0;
+  const ctx = ctxServices({
+    sessions: {
+      store: { get: () => { detaches += 1; return undefined; } },
+      flush: async () => true,
+    },
+    workspaceRegistry: {
+      deleteSession: async (id) => {
+        await rm(dir, { recursive: true, force: true });
+        return [id];
+      },
+    },
+  });
+
+  const outcome = await executeDelete({ home: fx.home, ctx, sessionIds: ['ses_cold'], confirm: true });
+  assert.equal(outcome.items[0].status, 'deleted');
+  assert.equal(detaches, 0, 'the host deletion was not refused, so no release pass ran');
+  assert.equal(await exists(dir), false);
+});
+
+test('a host release timeout is mapped to a localized code', async () => {
+  const fx = await fixture();
+  const dir = await makeSession(fx, 'ses_timeout');
+  const ctx = ctxServices({
+    sessions: { store: { get: () => undefined }, flush: async () => true },
+    workspaceRegistry: {
+      deleteSession: async (id) => {
+        throw Object.assign(new Error(`cannot delete session '${id}': releasing session(s) did not finish within 3000 ms`), {
+          name: 'WorkspaceSessionReleaseTimeoutError',
+        });
+      },
+    },
+  });
+
+  const outcome = await executeDelete({ home: fx.home, ctx, sessionIds: ['ses_timeout'], confirm: true });
+  const item = outcome.items[0];
+  assert.equal(item.status, 'failed');
+  assert.equal(item.code, 'release-timeout');
+  assert.match(item.error, /未能在限定时间内停止/);
+  assert.doesNotMatch(item.error, /did not finish within/, 'the raw host text never reaches the dialog');
+  assert.equal(await exists(dir), true, 'nothing was removed');
+});
+
 test('execute flushes the live store and clears host workspace, archive/pin and projection records', async () => {
   const fx = await fixture();
   await makeSession(fx, 'ses_one');

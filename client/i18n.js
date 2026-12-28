@@ -225,6 +225,11 @@ const zh = {
   'delete.code.detachFailed': '无法从 session store 分离会话,数据已保留。',
   'delete.code.deleteIncomplete': '删除未完成,数据可能仍在隔离区。',
   'delete.code.subagentsFailed': '部分子会话未能删除。',
+  'delete.code.writerHeld': '会话仍被写入句柄占用:它可能还在另一个 DSH 窗口里打开,请关闭那个窗口后重试。',
+  'delete.code.releaseTimeout': '会话的工作未能在限定时间内停止,请稍后重试。',
+  'delete.code.deleteUnsupported': '当前 DSH 的会话存储不支持永久删除。',
+  'delete.code.hostDeleteFailed': '宿主删除会话失败,数据可能未完全移除,请重试。',
+  'delete.code.deleteUnavailable': '当前 DSH 未提供工作区删除接口,无法永久删除。',
 
   'result.title': '批量操作结果',
   'result.ok': '成功 {n}',
@@ -495,6 +500,11 @@ const en = {
   'delete.code.detachFailed': 'The session could not be detached from the host store, so its data was kept.',
   'delete.code.deleteIncomplete': 'Deletion did not finish; data may remain in quarantine.',
   'delete.code.subagentsFailed': 'Some subagent sessions could not be deleted.',
+  'delete.code.writerHeld': 'A write handle still owns this session — it may be open in another DSH window. Close that window and try again.',
+  'delete.code.releaseTimeout': 'The session could not be released within the host window; try again shortly.',
+  'delete.code.deleteUnsupported': 'This session store does not support permanent deletion.',
+  'delete.code.hostDeleteFailed': 'The host could not delete the session; some data may remain. Try again.',
+  'delete.code.deleteUnavailable': 'This DSH build exposes no workspace deletion API, so the session cannot be deleted.',
 
   'result.title': 'Bulk action results',
   'result.ok': '{n} done',
