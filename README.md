@@ -1,5 +1,5 @@
 > [!IMPORTANT]
-> **npm 账号正在恢复申诉中，暂时无法向 npm 发布新版本。** 请从 [GitHub Release v0.2.9](https://github.com/whybebabo/dsh-better-workspace/releases/tag/v0.2.9) 下载 [`.tgz` 安装包](https://github.com/whybebabo/dsh-better-workspace/releases/download/v0.2.9/whybebabo-dsh-better-workspace-0.2.9.tgz)。
+> **npm 账号正在恢复申诉中，暂时无法向 npm 发布新版本。** 请从 [GitHub Release v0.2.10](https://github.com/whybebabo/dsh-better-workspace/releases/tag/v0.2.10) 下载 [`.tgz` 安装包](https://github.com/whybebabo/dsh-better-workspace/releases/download/v0.2.10/whybebabo-dsh-better-workspace-0.2.10.tgz)。
 
 # dsh-better-workspace
 
@@ -42,10 +42,10 @@
 
 ### 从 GitHub Release 安装
 
-下载 [`whybebabo-dsh-better-workspace-0.2.9.tgz`](https://github.com/whybebabo/dsh-better-workspace/releases/download/v0.2.9/whybebabo-dsh-better-workspace-0.2.9.tgz)，无需解压。在安装包所在目录执行以下命令。
+下载 [`whybebabo-dsh-better-workspace-0.2.10.tgz`](https://github.com/whybebabo/dsh-better-workspace/releases/download/v0.2.10/whybebabo-dsh-better-workspace-0.2.10.tgz)，无需解压。在安装包所在目录执行以下命令。
 
 ```sh
-dsh plugin --profile web add ./whybebabo-dsh-better-workspace-0.2.9.tgz
+dsh plugin --profile web add ./whybebabo-dsh-better-workspace-0.2.10.tgz
 ```
 
 ### 从 npm 安装旧版
@@ -75,10 +75,10 @@ dsh plugin --profile desktop add @whybebabo/dsh-better-workspace
 不经过 npm，直接从仓库安装某个发布版本：
 
 ```bash
-dsh plugin --profile web add github:whybebabo/dsh-better-workspace#v0.2.9
+dsh plugin --profile web add github:whybebabo/dsh-better-workspace#v0.2.10
 ```
 
-把 `#v0.2.9` 换成你要的 tag。这条路径同样需要 Git 与 pnpm，也不需要克隆仓库。
+把 `#v0.2.10` 换成你要的 tag。这条路径同样需要 Git 与 pnpm，也不需要克隆仓库。
 
 ### 从源码安装
 
@@ -124,10 +124,10 @@ npx @deepseek-ai/dsh web
 
 ### 升级
 
-升级到 v0.2.9 时，在下载目录重新执行安装命令。
+升级到 v0.2.10 时，在下载目录重新执行安装命令。
 
 ```bash
-dsh plugin --profile web add ./whybebabo-dsh-better-workspace-0.2.9.tgz
+dsh plugin --profile web add ./whybebabo-dsh-better-workspace-0.2.10.tgz
 ```
 
 随后重启 DSH。以源码方式安装的则用：
